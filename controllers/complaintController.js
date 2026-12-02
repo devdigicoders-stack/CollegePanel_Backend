@@ -34,7 +34,7 @@ exports.createComplaint = async (req, res) => {
   try {
     const { complaintId, subject, category, submittedBy, submittedById, description, priority } = req.body;
     const finalComplaintId = (complaintId && complaintId.trim()) || `CMP-${Date.now()}`;
-    const existing = await Complaint.findOne({ complaintId: finalComplaintId });
+    const existing = await Complaint.findOne({ complaintId: finalComplaintId, collegeId: req.college._id });
     if (existing) {
       return res.status(400).json({ message: 'Complaint ID already exists' });
     }
@@ -68,12 +68,39 @@ exports.getComplaintById = async (req, res) => {
 
 exports.updateComplaint = async (req, res) => {
   try {
+    const allowedUpdates = {};
+    for (const key of ['status', 'adminReply', 'priority', 'category', 'subject', 'description']) {
+      if (req.body[key] !== undefined) allowedUpdates[key] = req.body[key];
+    }
+
     const complaint = await Complaint.findOneAndUpdate(
       { _id: req.params.id, ...collegeFilter(req) },
-      req.body,
+      allowedUpdates,
       { new: true, runValidators: true }
     ).select('-__v');
     if (!complaint) return res.status(404).json({ message: 'Complaint not found' });
+
+    if (complaint.submittedById && (allowedUpdates.status || allowedUpdates.adminReply)) {
+      try {
+        const LiveNotification = require('../models/LiveNotification');
+        const notif = await LiveNotification.create({
+          userId: complaint.submittedById,
+          title: `Complaint ${complaint.complaintId} ${complaint.status}`,
+          message: allowedUpdates.adminReply
+            ? `${complaint.category} ticket updated: ${allowedUpdates.adminReply}`
+            : `Your ${complaint.category} complaint status is now ${complaint.status}.`,
+          type: 'complaint',
+          link: '/student/complaints',
+          collegeId: req.college._id
+        });
+        const io = req.app.get('io');
+        if (io) {
+          const uId = String(complaint.submittedById);
+          io.to(`student_${uId}`).to(`user_${uId}`).emit('live_notification', notif);
+        }
+      } catch (e) {}
+    }
+
     res.json({ message: 'Complaint updated successfully', complaint });
   } catch (error) {
     res.status(500).json({ message: error.message });

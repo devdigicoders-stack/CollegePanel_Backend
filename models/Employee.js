@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const employeeSchema = new mongoose.Schema({
-  empId: { type: String, unique: true },
+  empId: { type: String },
   name: { type: String, required: true },
   email: { type: String, required: true },
   mobile: { type: String, required: true },
@@ -15,9 +15,7 @@ const employeeSchema = new mongoose.Schema({
   profilePhoto: { type: String, default: '' },
   // Login credentials (auto-generated)
   username: {
-    type: String,
-    unique: true,
-    sparse: true
+    type: String
   },
   password: {
     type: String
@@ -76,5 +74,8 @@ employeeSchema.pre('save', async function() {
     }
   }
 });
+
+employeeSchema.index({ empId: 1, collegeId: 1 }, { unique: true, sparse: true });
+employeeSchema.index({ username: 1, collegeId: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Employee', employeeSchema);

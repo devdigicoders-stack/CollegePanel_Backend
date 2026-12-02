@@ -40,6 +40,8 @@ exports.getProfile = async (req, res) => {
   }
 };
 
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Update profile
 exports.updateProfile = async (req, res) => {
   try {
@@ -50,11 +52,30 @@ exports.updateProfile = async (req, res) => {
       emergencyContact: req.body.emergencyNo || req.body.emergencyContact,
       address: req.body.address,
     };
-    const student = await Student.findOneAndUpdate(
+    let student = await Student.findOneAndUpdate(
       { _id: req.student._id, collegeId: req.college._id },
       { $set: updates },
       { returnDocument: 'after' }
     ).select('-password');
+
+    if (!student) {
+      const Admission = require('../models/Admission');
+      const applicant = await Admission.findOneAndUpdate(
+        { _id: req.student._id, collegeId: req.college._id },
+        {
+          $set: {
+            mobile: req.body.mobile || req.body.phone,
+            bloodGroup: req.body.bloodGroup,
+            parentName: req.body.fatherName,
+            currentAddress: req.body.address
+          }
+        },
+        { returnDocument: 'after' }
+      );
+      if (!applicant) return res.status(404).json({ message: 'Student profile not found' });
+      return res.status(200).json({ message: 'Profile updated', student: applicant });
+    }
+
     res.status(200).json({ message: 'Profile updated', student });
   } catch (error) {
     res.status(500).json({ message: 'Error updating profile', error: error.message });
@@ -65,18 +86,19 @@ exports.updateProfile = async (req, res) => {
 const buildStudentAssignmentQuery = (student, collegeId) => {
   const query = { collegeId, $and: [] };
 
-  // 1. Semester matching
+  // 1. Semester matching (use year mapping if semester is default 'Sem 1' while student is in 2nd-4th Year)
   let allowedSemesters = [];
-  if (student.semester) {
+  const isDefaultSemForHigherYear = (!student.semester || student.semester === 'Sem 1') && student.year && !String(student.year).startsWith('1st');
+  if (student.semester && !isDefaultSemForHigherYear) {
     const sClean = student.semester.toString().replace(/[^0-9]/g, '');
-    allowedSemesters = [student.semester, `Sem ${sClean}`, sClean];
+    allowedSemesters = [student.semester, `Sem ${sClean}`, `Semester ${sClean}`, sClean, Number(sClean)].filter(Boolean);
   } else if (student.year) {
     const yearStr = student.year.replace(' Year', '');
     const yearToSemesters = {
-      '1st': ['1', '2', 'Sem 1', 'Sem 2'],
-      '2nd': ['3', '4', 'Sem 3', 'Sem 4'],
-      '3rd': ['5', '6', 'Sem 5', 'Sem 6'],
-      '4th': ['7', '8', 'Sem 7', 'Sem 8']
+      '1st': ['1', '2', 'Sem 1', 'Sem 2', 'Semester 1', 'Semester 2'],
+      '2nd': ['3', '4', 'Sem 3', 'Sem 4', 'Semester 3', 'Semester 4'],
+      '3rd': ['5', '6', 'Sem 5', 'Sem 6', 'Semester 5', 'Semester 6'],
+      '4th': ['7', '8', 'Sem 7', 'Sem 8', 'Semester 7', 'Semester 8']
     };
     allowedSemesters = yearToSemesters[yearStr] || [];
   }
@@ -88,13 +110,15 @@ const buildStudentAssignmentQuery = (student, collegeId) => {
   // 2. Branch matching
   const branchOr = [];
   if (student.branch) {
-    branchOr.push({ branch: new RegExp(student.branch, 'i') });
-    branchOr.push({ course: new RegExp(student.branch, 'i') });
-    branchOr.push({ department: new RegExp(student.branch, 'i') });
+    const safeBranch = escapeRegex(student.branch);
+    branchOr.push({ branch: new RegExp(safeBranch, 'i') });
+    branchOr.push({ course: new RegExp(safeBranch, 'i') });
+    branchOr.push({ department: new RegExp(safeBranch, 'i') });
   }
   if (student.course && student.course !== student.branch) {
-    branchOr.push({ course: new RegExp(student.course, 'i') });
-    branchOr.push({ branch: new RegExp(student.course, 'i') });
+    const safeCourse = escapeRegex(student.course);
+    branchOr.push({ course: new RegExp(safeCourse, 'i') });
+    branchOr.push({ branch: new RegExp(safeCourse, 'i') });
   }
   if (branchOr.length > 0) {
     query.$and.push({ $or: branchOr });
@@ -129,16 +153,24 @@ exports.getDashboardStats = async (req, res) => {
     
     const StudyMaterial = require('../models/StudyMaterial');
     const materialQueryOr = [];
-    if (req.student.course) materialQueryOr.push({ course: new RegExp(req.student.course, 'i') });
+    if (req.student.course) materialQueryOr.push({ course: new RegExp(escapeRegex(req.student.course), 'i') });
     if (req.student.branch) {
-      materialQueryOr.push({ course: new RegExp(req.student.branch, 'i') });
-      materialQueryOr.push({ branch: new RegExp(req.student.branch, 'i') });
+      const safeBranch = escapeRegex(req.student.branch);
+      materialQueryOr.push({ course: new RegExp(safeBranch, 'i') });
+      materialQueryOr.push({ branch: new RegExp(safeBranch, 'i') });
     }
     
     const totalMaterials = materialQueryOr.length > 0 ? await StudyMaterial.countDocuments({
       collegeId,
       $or: materialQueryOr
     }) : 0;
+
+    const studentMeta = {
+      course: req.student.course || '',
+      branch: req.student.branch || '',
+      year: req.student.year || '',
+      semester: req.student.semester || ''
+    };
 
     if (isApplicant) {
       return res.json({
@@ -152,7 +184,8 @@ exports.getDashboardStats = async (req, res) => {
         attendance: 0,
         assignments: 0,
         studyMaterials: 0,
-        hostelStatus: 'Not Allocated (Pending Admission)'
+        hostelStatus: 'Not Allocated (Pending Admission)',
+        student: studentMeta
       });
     }
 
@@ -192,7 +225,8 @@ exports.getDashboardStats = async (req, res) => {
       pendingAssignments,
       submittedAssignments: submittedIds.length,
       totalAssignments,
-      totalMaterials
+      totalMaterials,
+      student: studentMeta
     });
   } catch (error) {
     res.status(500).json({ message: 'Error fetching dashboard stats', error: error.message });
@@ -263,8 +297,8 @@ exports.submitAssignment = async (req, res) => {
     });
     
     // Create notification for teacher
-    const studentInfo = await Student.findById(req.student._id).select('name appNo');
-    const studentName = studentInfo ? studentInfo.name : 'A student';
+    const studentInfo = await Student.findById(req.student._id).select('studentName studentId');
+    const studentName = studentInfo?.studentName || req.student?.studentName || req.student?.name || 'A student';
     
     if (assignment.teacherId) {
       const teacherNotification = new LiveNotification({
@@ -392,6 +426,15 @@ exports.applyHostelLeave = async (req, res) => {
       return res.status(400).json({ message: 'Return date/time must be after departure date/time' });
     }
 
+    const activeAllocation = await HostelAllocation.findOne({
+      studentId: req.student._id,
+      status: 'Active',
+      collegeId: req.college._id
+    });
+    if (!activeAllocation) {
+      return res.status(400).json({ message: 'Only students with an active hostel room allotment can apply for hostel leave/outing.' });
+    }
+
     const leave = new HostelLeaveOuting({
       studentId: req.student._id,
       type: finalType,
@@ -405,16 +448,30 @@ exports.applyHostelLeave = async (req, res) => {
     });
     await leave.save();
 
-    // Create a confirmation notification for the student
+    // Create confirmation notification for student + notify college/warden
     try {
       const LiveNotification = require('../models/LiveNotification');
-      await LiveNotification.create({
+      const studentNotif = await LiveNotification.create({
         userId: req.student._id,
         title: `Hostel ${finalType} Request Submitted`,
         message: `Your request for ${finalType} (${new Date(fromDate).toLocaleDateString('en-IN')} to ${new Date(toDate).toLocaleDateString('en-IN')}) has been submitted to the Hostel Warden for approval.`,
         type: 'info',
+        link: '/student/hostel',
         collegeId: req.college._id
       });
+      const wardenNotif = await LiveNotification.create({
+        userId: req.college._id,
+        title: `New Hostel ${finalType} Request`,
+        message: `${req.student.studentName || 'A hostel student'} requested ${finalType} (${new Date(fromDate).toLocaleDateString('en-IN')} to ${new Date(toDate).toLocaleDateString('en-IN')}).`,
+        type: 'leave',
+        link: '/hostel-warden/leave-outing',
+        collegeId: req.college._id
+      });
+      const io = req.app.get('io');
+      if (io) {
+        io.to(`student_${req.student._id}`).to(`user_${req.student._id}`).emit('live_notification', studentNotif);
+        io.to(`college_${req.college._id}`).emit('live_notification', wardenNotif);
+      }
     } catch (notifErr) {
       console.warn('Could not create student notification:', notifErr.message);
     }
@@ -443,7 +500,7 @@ exports.createComplaint = async (req, res) => {
   try {
     const { category, description } = req.body;
     const complaint = new Complaint({
-      complaintId: `CMP-${Date.now()}`,
+      complaintId: `CMP-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
       subject: category,
       category,
       submittedBy: req.student.studentName || req.student.name || 'Unknown Student',
@@ -452,6 +509,21 @@ exports.createComplaint = async (req, res) => {
       collegeId: req.college._id
     });
     await complaint.save();
+
+    try {
+      const LiveNotification = require('../models/LiveNotification');
+      const notif = await LiveNotification.create({
+        userId: req.college._id,
+        title: `New ${category} Complaint (${complaint.complaintId})`,
+        message: `${complaint.submittedBy}: ${String(description || '').slice(0, 80)}`,
+        type: 'complaint',
+        link: category === 'Food' ? '/mess/complaints' : category === 'Hostel' ? '/hostel-warden/complaints' : '/complaints',
+        collegeId: req.college._id
+      });
+      const io = req.app.get('io');
+      if (io) io.to(`college_${req.college._id}`).emit('live_notification', notif);
+    } catch (e) {}
+
     res.status(201).json({ message: 'Complaint created successfully', complaint });
   } catch (error) {
     res.status(500).json({ message: 'Error submitting complaint', error: error.message });
@@ -559,12 +631,14 @@ exports.getStudyMaterials = async (req, res) => {
   try {
     const queryOr = [];
     if (req.student.course) {
-      queryOr.push({ course: { $regex: new RegExp(req.student.course, 'i') } });
-      queryOr.push({ branch: { $regex: new RegExp(req.student.course, 'i') } });
+      const safeCourse = escapeRegex(req.student.course);
+      queryOr.push({ course: { $regex: new RegExp(safeCourse, 'i') } });
+      queryOr.push({ branch: { $regex: new RegExp(safeCourse, 'i') } });
     }
     if (req.student.branch) {
-      queryOr.push({ course: { $regex: new RegExp(req.student.branch, 'i') } });
-      queryOr.push({ branch: { $regex: new RegExp(req.student.branch, 'i') } });
+      const safeBranch = escapeRegex(req.student.branch);
+      queryOr.push({ course: { $regex: new RegExp(safeBranch, 'i') } });
+      queryOr.push({ branch: { $regex: new RegExp(safeBranch, 'i') } });
     }
 
     if (queryOr.length === 0) {
@@ -849,10 +923,10 @@ exports.markAutoAttendance = async (req, res) => {
 
     await attendance.save();
 
-    // Emit real-time event to the teacher (if online)
+    // Emit real-time event to the college room
     const io = req.app.get('io');
     if (io) {
-      io.emit('attendance_marked', { classId, studentId: studentId.toString(), date, status: 'Present' });
+      io.to(`college_${req.college._id}`).emit('attendance_marked', { classId, studentId: studentId.toString(), date, status: 'Present' });
     }
 
     res.status(200).json({ message: 'Attendance marked successfully!', status: 'success' });
@@ -873,7 +947,8 @@ exports.getTodayClassesWithAttendance = async (req, res) => {
 
     // Determine student's target semesters and branch
     let allowedSemesters = [];
-    if (student.semester) {
+    const isDefaultSemForHigherYear = (!student.semester || student.semester === 'Sem 1') && student.year && !String(student.year).startsWith('1st');
+    if (student.semester && !isDefaultSemForHigherYear) {
       const sClean = parseInt(student.semester.toString().replace(/[^0-9]/g, ''), 10);
       if (!isNaN(sClean)) allowedSemesters.push(sClean);
     }
@@ -895,12 +970,14 @@ exports.getTodayClassesWithAttendance = async (req, res) => {
     // Find active SubjectAllocations for student's college, semester, and branch/course
     const branchOr = [];
     if (student.branch) {
-      branchOr.push({ courseName: new RegExp(student.branch, 'i') });
-      branchOr.push({ department: new RegExp(student.branch, 'i') });
+      const safeBranch = escapeRegex(student.branch);
+      branchOr.push({ courseName: new RegExp(safeBranch, 'i') });
+      branchOr.push({ department: new RegExp(safeBranch, 'i') });
     }
     if (student.course) {
-      branchOr.push({ courseName: new RegExp(student.course, 'i') });
-      branchOr.push({ department: new RegExp(student.course, 'i') });
+      const safeCourse = escapeRegex(student.course);
+      branchOr.push({ courseName: new RegExp(safeCourse, 'i') });
+      branchOr.push({ department: new RegExp(safeCourse, 'i') });
     }
 
     const allocQuery = {

@@ -6,6 +6,7 @@ const {
   getHRReport,
   getLibraryReport,
   getHostelReport,
+  getMessReport,
   getSecurityReport,
   getStudentReports,
   getAdmissionReports,
@@ -28,6 +29,7 @@ router.get('/academic', getAcademicReport);
 router.get('/hr', getHRReport);
 router.get('/library', getLibraryReport);
 router.get('/hostel', getHostelReport);
+router.get('/mess', getMessReport);
 router.get('/security', getSecurityReport);
 
 module.exports = router;

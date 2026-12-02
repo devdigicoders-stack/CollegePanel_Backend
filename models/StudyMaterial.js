@@ -9,6 +9,7 @@ const studyMaterialSchema = new mongoose.Schema({
   size: { type: String, default: 'Unknown' },
   fileUrl: { type: String, required: true }, // URL or path to download
   uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+  uploadedByName: { type: String, default: '' },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
 

@@ -63,6 +63,30 @@ const collegeSchema = new mongoose.Schema({
     lockedAt: { type: Date },
     actionBy: { type: String, default: 'SuperAdmin' },
     createdAt: { type: Date, default: Date.now }
+  }],
+
+  // Embedded Public Teacher Onboarding Applications (Zero new collections required)
+  teacherApplications: [{
+    appNo: { type: String, required: true },
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, trim: true, lowercase: true },
+    mobile: { type: String, required: true, trim: true },
+    profileImage: { type: String, default: null },
+    dateOfBirth: { type: Date },
+    gender: { type: String, enum: ['Male', 'Female', 'Other'], default: 'Male' },
+    department: { type: String, required: true, trim: true },
+    designation: { type: String, default: '', trim: true },
+    qualification: { type: String, default: '' },
+    experience: { type: String, default: '' },
+    address: { type: String, default: '' },
+    status: { type: String, enum: ['Pending', 'Approved', 'Rejected'], default: 'Pending' },
+    remarks: { type: String, default: '' },
+    teacherId: { type: mongoose.Schema.Types.ObjectId, ref: 'Teacher', default: null },
+    empId: { type: String, default: '' },
+    username: { type: String, default: '' },
+    defaultPassword: { type: String, default: 'Teacher@123' },
+    reviewedAt: { type: Date, default: null },
+    createdAt: { type: Date, default: Date.now }
   }]
 }, { timestamps: true });
 

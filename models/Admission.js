@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const admissionSchema = new mongoose.Schema({
-  appNo: { type: String, required: true, unique: true },
+  appNo: { type: String, required: true },
   name: { type: String },
   course: { type: String },
   mobile: { type: String },
@@ -93,5 +93,7 @@ const admissionSchema = new mongoose.Schema({
   // Push notification device tokens
   fcmTokens: [{ type: String }]
 }, { timestamps: true });
+
+admissionSchema.index({ appNo: 1, collegeId: 1 }, { unique: true });
 
 module.exports = mongoose.model('Admission', admissionSchema);

@@ -113,7 +113,7 @@ exports.createCourse = async (req, res) => {
   try {
     const { code, name, department, hod, duration, totalSemesters, status } = req.body;
     
-    if (!code || !name || !department || !hod || !duration || !totalSemesters) {
+    if (!code || !name || !department || !duration || !totalSemesters) {
       return res.status(400).json({ message: 'All required fields must be provided' });
     }
 
@@ -159,6 +159,9 @@ exports.updateCourse = async (req, res) => {
     await course.save();
     res.json({ message: 'Course updated successfully', course });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Branch code already exists for this college' });
+    }
     res.status(500).json({ message: 'Error updating course', error: error.message });
   }
 };
@@ -207,6 +210,11 @@ exports.createSemester = async (req, res) => {
     
     if (!semesterNumber || !startDate) {
       return res.status(400).json({ message: 'All required fields must be provided' });
+    }
+
+    const existingSemester = await Semester.findOne({ semesterNumber, collegeId: req.college._id });
+    if (existingSemester) {
+      return res.status(400).json({ message: 'Semester number already exists for this college' });
     }
 
     const semester = await Semester.create({
@@ -286,7 +294,7 @@ exports.createSubject = async (req, res) => {
   try {
     const { code, name, department, courseName, semester, credits, theory, practical, status } = req.body;
     
-    if (!code || !name || !department || !courseName || !semester || !credits) {
+    if (!code || !name || !department || !courseName || !semester || credits === undefined || credits === '') {
       return res.status(400).json({ message: 'All required fields must be provided' });
     }
 
@@ -328,7 +336,7 @@ exports.updateSubject = async (req, res) => {
     if (department) subject.department = department;
     if (courseName) subject.courseName = courseName;
     if (semester) subject.semester = semester;
-    if (credits) subject.credits = credits;
+    if (credits !== undefined && credits !== '') subject.credits = credits;
     if (theory !== undefined) subject.theory = theory;
     if (practical !== undefined) subject.practical = practical;
     if (status) subject.status = status;
@@ -336,6 +344,9 @@ exports.updateSubject = async (req, res) => {
     await subject.save();
     res.json({ message: 'Subject updated successfully', subject });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Subject code already exists for this college' });
+    }
     res.status(500).json({ message: 'Error updating subject', error: error.message });
   }
 };
@@ -435,6 +446,12 @@ exports.updateSection = async (req, res) => {
     if (semester) section.semester = semester;
     if (classTeacher !== undefined) {
       section.classTeacher = classTeacher || null;
+      if (!classTeacher) {
+        section.classTeacherName = '';
+      } else {
+        const teacherDoc = await Teacher.findOne({ _id: classTeacher, collegeId: req.college._id });
+        if (teacherDoc) section.classTeacherName = teacherDoc.name;
+      }
     }
     if (totalStudents !== undefined) section.totalStudents = totalStudents;
     if (room !== undefined) section.room = room;
@@ -553,7 +570,7 @@ exports.createAllocation = async (req, res) => {
 
 exports.updateAllocation = async (req, res) => {
   try {
-    const { status } = req.body;
+    const { status, teacher, department, course, semester, subject } = req.body;
     
     let allocation = await SubjectAllocation.findOne({
       _id: req.params.id,
@@ -562,6 +579,44 @@ exports.updateAllocation = async (req, res) => {
 
     if (!allocation) return res.status(404).json({ message: 'Allocation not found' });
 
+    if (teacher !== undefined) {
+      const teacherId = Array.isArray(teacher) ? teacher[0] : teacher;
+      if (teacherId) {
+        const teacherDoc = await Teacher.findOne({ _id: teacherId, collegeId: req.college._id });
+        if (teacherDoc) {
+          allocation.teacher = teacherDoc._id;
+          allocation.teacherName = teacherDoc.name;
+        }
+      }
+    }
+    if (department !== undefined) {
+      allocation.department = department;
+    }
+    if (course !== undefined) {
+      const courseId = Array.isArray(course) ? course[0] : course;
+      if (courseId) {
+        const courseDoc = await Course.findOne({ _id: courseId, collegeId: req.college._id });
+        if (courseDoc) {
+          allocation.course = courseDoc._id;
+          allocation.courseName = courseDoc.name;
+          if (!department) allocation.department = courseDoc.department;
+        }
+      }
+    }
+    if (semester !== undefined) {
+      allocation.semester = Array.isArray(semester) ? semester[0] : semester;
+    }
+    if (subject !== undefined) {
+      const subjectId = Array.isArray(subject) ? subject[0] : subject;
+      if (subjectId) {
+        const subjectDoc = await Subject.findOne({ _id: subjectId, collegeId: req.college._id });
+        if (subjectDoc) {
+          allocation.subject = subjectDoc._id;
+          allocation.subjectName = subjectDoc.name;
+          allocation.subjectCode = subjectDoc.code;
+        }
+      }
+    }
     if (status) allocation.status = status;
 
     await allocation.save();

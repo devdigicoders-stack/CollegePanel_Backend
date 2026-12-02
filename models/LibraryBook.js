@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const libraryBookSchema = new mongoose.Schema({
-  accessionNo: { type: String, required: true, unique: true },
+  accessionNo: { type: String, required: true },
   title: { type: String, required: true },
   author: { type: String, required: true },
   isbn: { type: String },
@@ -20,5 +20,7 @@ const libraryBookSchema = new mongoose.Schema({
   lastVerified: { type: Date },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
+
+libraryBookSchema.index({ accessionNo: 1, collegeId: 1 }, { unique: true });
 
 module.exports = mongoose.model('LibraryBook', libraryBookSchema);

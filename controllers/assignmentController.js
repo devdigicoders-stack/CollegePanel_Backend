@@ -6,6 +6,7 @@ const Student = require('../models/Student');
 const Admission = require('../models/Admission');
 
 const collegeFilter = (req) => ({ collegeId: req.college._id });
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.getAssignments = async (req, res) => {
   try {
@@ -15,21 +16,23 @@ exports.getAssignments = async (req, res) => {
     
     const branchFilter = (branch && branch !== 'All Branches') ? branch : (department && department !== 'All Departments' ? department : null);
     if (branchFilter) {
+      const safeBranch = escapeRegex(branchFilter);
       filter.$or = [
-        { course: new RegExp(branchFilter, 'i') },
-        { branch: new RegExp(branchFilter, 'i') },
-        { department: new RegExp(branchFilter, 'i') }
+        { course: new RegExp(safeBranch, 'i') },
+        { branch: new RegExp(safeBranch, 'i') },
+        { department: new RegExp(safeBranch, 'i') }
       ];
     }
     if (subject && subject !== 'All Subjects') filter.subject = subject;
     if (search && search !== '') {
+      const safeSearch = escapeRegex(search);
       const searchConditions = [
-        { title: { $regex: search, $options: 'i' } },
-        { subject: { $regex: search, $options: 'i' } },
-        { assignmentId: { $regex: search, $options: 'i' } },
-        { teacherName: { $regex: search, $options: 'i' } },
-        { course: { $regex: search, $options: 'i' } },
-        { branch: { $regex: search, $options: 'i' } }
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { subject: { $regex: safeSearch, $options: 'i' } },
+        { assignmentId: { $regex: safeSearch, $options: 'i' } },
+        { teacherName: { $regex: safeSearch, $options: 'i' } },
+        { course: { $regex: safeSearch, $options: 'i' } },
+        { branch: { $regex: safeSearch, $options: 'i' } }
       ];
       if (filter.$or) {
         filter.$and = [{ $or: filter.$or }, { $or: searchConditions }];
@@ -67,16 +70,38 @@ exports.createAssignment = async (req, res) => {
     }
 
     const branchVal = branch || course || department || '';
-
-    const Student = require('../models/Student');
-    const totalStudents = await Student.countDocuments({
+    const safeBranch = escapeRegex(branchVal);
+    const studentQuery = {
       collegeId: req.college._id,
       status: 'Active',
       $or: [
-        { course: new RegExp(branchVal, 'i') },
-        { branch: new RegExp(branchVal, 'i') }
+        { course: new RegExp(safeBranch, 'i') },
+        { branch: new RegExp(safeBranch, 'i') }
       ]
-    });
+    };
+    if (semester) {
+      const semNum = String(semester).replace(/[^0-9]/g, '');
+      if (semNum) {
+        studentQuery.$and = [{
+          $or: [
+            { semester: { $regex: new RegExp(`^(Sem\\s*|Semester\\s*)?${semNum}$`, 'i') } },
+            { semester: { $exists: false } },
+            { semester: '' }
+          ]
+        }];
+      }
+    }
+    if (section && section !== 'All' && section !== 'All Sections') {
+      studentQuery.$and = studentQuery.$and || [];
+      studentQuery.$and.push({
+        $or: [
+          { section: { $regex: new RegExp(`^${escapeRegex(section)}$`, 'i') } },
+          { section: { $exists: false } },
+          { section: '' }
+        ]
+      });
+    }
+    const totalStudents = await Student.countDocuments(studentQuery);
 
     const payload = {
       assignmentId,
@@ -94,7 +119,7 @@ exports.createAssignment = async (req, res) => {
       dueDate,
       totalMarks: Number(totalMarks) || 25,
       teacherId: teacherId || null,
-      teacherName: teacherName || (req.teacher ? req.teacher.name : 'Admin'),
+      teacherName: teacherName || (req.teacher ? req.teacher.name : (req.employee ? req.employee.name : (req.college?.adminName || 'Admin'))),
       status: 'Pending',
       totalStudents,
       submittedCount: 0,
@@ -189,19 +214,12 @@ exports.deleteAssignment = async (req, res) => {
 exports.getAssignmentSubmissions = async (req, res) => {
   try {
     const { assignmentId } = req.params;
-    const { page = 1, limit = 10, status, search } = req.query;
+    const { page = 1, limit = 100, status, search } = req.query;
     const filter = { assignmentId, ...collegeFilter(req) };
     if (status && status !== 'All') filter.status = status;
-    
-    // We cannot search by studentName/rollNo directly since they aren't on the schema.
-    // We can do it by finding students first, or just return all and let the frontend search.
-    // For simplicity, we just return all populated with student details.
-    
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+
     let submissions = await AssignmentSubmission.find(filter)
       .sort({ submissionDate: -1 })
-      .skip(skip)
-      .limit(parseInt(limit))
       .lean();
       
     // Manually populate to support both Student and Admission collections
@@ -226,7 +244,7 @@ exports.getAssignmentSubmissions = async (req, res) => {
       }
     }
       
-    // Handle search filter in memory if provided
+    // Handle search filter before pagination
     let filteredSubmissions = submissions;
     if (search && search !== '') {
       const searchLower = search.toLowerCase();
@@ -235,9 +253,14 @@ exports.getAssignmentSubmissions = async (req, res) => {
         sub.studentId?.studentId?.toLowerCase().includes(searchLower)
       );
     }
-      
-    const total = await AssignmentSubmission.countDocuments(filter);
-    res.json({ data: filteredSubmissions, total: filteredSubmissions.length, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(total / parseInt(limit)) });
+
+    const total = filteredSubmissions.length;
+    const pageNum = Math.max(1, parseInt(page) || 1);
+    const limitNum = Math.max(1, parseInt(limit) || 100);
+    const skip = (pageNum - 1) * limitNum;
+    const paginated = filteredSubmissions.slice(skip, skip + limitNum);
+
+    res.json({ data: paginated, total, page: pageNum, limit: limitNum, pages: Math.max(1, Math.ceil(total / limitNum)) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -251,6 +274,20 @@ exports.updateSubmission = async (req, res) => {
       { returnDocument: 'after' }
     ).select('-__v');
     if (!submission) return res.status(404).json({ message: 'Submission not found' });
+
+    if (submission.assignmentId && req.body.status === 'Graded') {
+      const pendingSub = await AssignmentSubmission.countDocuments({
+        assignmentId: submission.assignmentId,
+        status: { $ne: 'Graded' }
+      });
+      if (pendingSub === 0) {
+        await Assignment.findOneAndUpdate(
+          { _id: submission.assignmentId, collegeId: req.college._id },
+          { status: 'Graded' }
+        );
+      }
+    }
+
     res.json({ message: 'Submission updated successfully', submission });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -263,10 +300,11 @@ exports.getAssignmentStats = async (req, res) => {
     const filter = collegeFilter(req);
     const branchFilter = (branch && branch !== 'All Branches') ? branch : (department && department !== 'All Departments' ? department : null);
     if (branchFilter) {
+      const safeBranch = escapeRegex(branchFilter);
       filter.$or = [
-        { course: new RegExp(branchFilter, 'i') },
-        { branch: new RegExp(branchFilter, 'i') },
-        { department: new RegExp(branchFilter, 'i') }
+        { course: new RegExp(safeBranch, 'i') },
+        { branch: new RegExp(safeBranch, 'i') },
+        { department: new RegExp(safeBranch, 'i') }
       ];
     }
     if (subject && subject !== 'All Subjects') filter.subject = subject;

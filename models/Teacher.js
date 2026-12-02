@@ -2,9 +2,7 @@ const mongoose = require('mongoose');
 
 const teacherSchema = new mongoose.Schema({
   empId: { 
-    type: String, 
-    unique: true, 
-    sparse: true 
+    type: String
   },
   name: { 
     type: String, 
@@ -58,9 +56,7 @@ const teacherSchema = new mongoose.Schema({
   },
   // Login credentials (auto-generated)
   username: {
-    type: String,
-    unique: true,
-    sparse: true
+    type: String
   },
   password: {
     type: String
@@ -108,5 +104,8 @@ teacherSchema.pre('save', async function() {
     this.password = 'Teacher@123';
   }
 });
+
+teacherSchema.index({ empId: 1, collegeId: 1 }, { unique: true, sparse: true });
+teacherSchema.index({ username: 1, collegeId: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Teacher', teacherSchema);

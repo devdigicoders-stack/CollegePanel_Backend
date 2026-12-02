@@ -7,6 +7,7 @@ const courseSchema = new mongoose.Schema({
   hod: { type: String, required: false },
   duration: { type: String, required: true }, // e.g., "4 Years", "3 Years"
   totalSemesters: { type: Number, required: true },
+  masterId: { type: mongoose.Schema.Types.ObjectId, required: false },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: false }, // Optional for Master courses
   status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' }
 }, { timestamps: true });

@@ -3,15 +3,19 @@ const LibraryTransaction = require('../models/LibraryTransaction');
 const LibraryLostDamaged = require('../models/LibraryLostDamaged');
 const Student = require('../models/Student');
 
-const generateTransactionId = async () => {
-  const count = await LibraryTransaction.countDocuments();
+const generateTransactionId = async (collegeId) => {
+  const filter = collegeId ? { collegeId } : {};
+  const count = await LibraryTransaction.countDocuments(filter);
   const date = new Date().toISOString().slice(2, 10).replace(/-/g, '');
-  return `TXN-${date}-${String(count + 1).padStart(4, '0')}`;
+  const suffix = Math.floor(100 + Math.random() * 900);
+  return `TXN-${date}-${String(count + 1).padStart(4, '0')}-${suffix}`;
 };
 
-const generateCaseNo = async () => {
-  const count = await LibraryLostDamaged.countDocuments();
-  return `LD-${String(count + 1).padStart(4, '0')}`;
+const generateCaseNo = async (collegeId) => {
+  const filter = collegeId ? { collegeId } : {};
+  const count = await LibraryLostDamaged.countDocuments(filter);
+  const suffix = Math.floor(100 + Math.random() * 900);
+  return `LD-${String(count + 1).padStart(4, '0')}-${suffix}`;
 };
 
 const getStats = async (req, res) => {
@@ -19,12 +23,13 @@ const getStats = async (req, res) => {
     const books = await LibraryBook.find({ collegeId: req.college._id });
     const transactions = await LibraryTransaction.find({ collegeId: req.college._id })
       .populate('bookId', 'title')
-      .populate('studentId', 'firstName lastName')
+      .populate('studentId', 'studentName firstName lastName')
       .sort({ createdAt: -1 });
 
     const total = books.reduce((acc, b) => acc + (b.totalCopies || 0), 0);
     const available = books.reduce((acc, b) => acc + (b.availableCopies || 0), 0);
-    const issued = total - available;
+    const issued = Math.max(0, total - available);
+    const now = new Date();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -37,13 +42,17 @@ const getStats = async (req, res) => {
     const todayIssuesCount = todayTransactions.filter(t => t.status === 'Issued' || t.status === 'Renewed').length;
     const todayReturnsCount = todayTransactions.filter(t => t.status === 'Returned').length;
 
-    const overdueTxnsRaw = transactions.filter(t => t.status === 'Overdue');
+    const overdueTxnsRaw = transactions.filter(t =>
+      t.status === 'Overdue' ||
+      ((t.status === 'Issued' || t.status === 'Renewed') && t.dueDate && new Date(t.dueDate) < now)
+    );
     const overdueBooks = overdueTxnsRaw.length;
 
     const lostBooks = books.filter(b => b.status === 'Lost').length;
     const damagedBooks = books.filter(b => b.status === 'Damaged').length;
 
     const pendingFines = transactions.reduce((acc, t) => {
+      if (t.fineStatus === 'Waived') return acc;
       const remaining = (t.fineAmount || 0) - (t.paidAmount || 0);
       return acc + (remaining > 0 ? remaining : 0);
     }, 0);
@@ -59,15 +68,15 @@ const getStats = async (req, res) => {
     // Format top 5 recent issues
     const recentIssues = transactions.slice(0, 5).map(t => ({
       book: t.bookId?.title || 'Unknown Book',
-      member: t.memberName || (t.studentId ? `${t.studentId.firstName} ${t.studentId.lastName}` : 'Unknown Member'),
+      member: t.memberName || t.studentId?.studentName || (t.studentId?.firstName ? `${t.studentId.firstName} ${t.studentId.lastName || ''}`.trim() : 'Unknown Member'),
       time: new Date(t.createdAt).toLocaleDateString()
     }));
 
     // Format top 5 overdue members
     const overdueTransactions = overdueTxnsRaw.slice(0, 5).map(t => {
-      const daysOverdue = Math.floor((new Date() - new Date(t.dueDate)) / (1000 * 60 * 60 * 24));
+      const daysOverdue = Math.floor((now - new Date(t.dueDate)) / (1000 * 60 * 60 * 24));
       return {
-        name: t.memberName || (t.studentId ? `${t.studentId.firstName} ${t.studentId.lastName}` : 'Unknown Member'),
+        name: t.memberName || t.studentId?.studentName || (t.studentId?.firstName ? `${t.studentId.firstName} ${t.studentId.lastName || ''}`.trim() : 'Unknown Member'),
         book: t.bookId?.title || 'Unknown Book',
         days: `${daysOverdue > 0 ? daysOverdue : 1} days overdue`
       };
@@ -275,12 +284,25 @@ exports.importBooks = async (req, res) => {
 
 exports.updateBook = async (req, res) => {
   try {
+    const existing = await LibraryBook.findOne({ _id: req.params.id, collegeId: req.college._id });
+    if (!existing) return res.status(404).json({ message: 'Book not found' });
+
+    const updates = { ...req.body };
+    if (updates.totalCopies !== undefined) {
+      const nextTotal = Math.max(1, Number(updates.totalCopies));
+      const delta = nextTotal - (existing.totalCopies || 1);
+      updates.totalCopies = nextTotal;
+      updates.availableCopies = Math.max(0, Math.min(nextTotal, (existing.availableCopies ?? existing.totalCopies ?? 1) + delta));
+      if (!['Lost', 'Damaged'].includes(updates.status || existing.status)) {
+        updates.status = updates.availableCopies > 0 ? 'Available' : 'Issued';
+      }
+    }
+
     const book = await LibraryBook.findOneAndUpdate(
       { _id: req.params.id, collegeId: req.college._id },
-      req.body,
+      updates,
       { returnDocument: 'after' }
     );
-    if (!book) return res.status(404).json({ message: 'Book not found' });
     res.status(200).json({ message: 'Book updated successfully', book });
   } catch (error) {
     res.status(500).json({ message: 'Error updating book', error: error.message });
@@ -366,23 +388,26 @@ exports.getTransactionById = async (req, res) => {
 
 exports.issueBook = async (req, res) => {
   try {
-    const { bookId, memberId, dueDate, remarks } = req.body;
+    const { bookId, memberId, memberType, borrowType, dueDate, remarks } = req.body;
     
     const book = await LibraryBook.findOne({ _id: bookId, collegeId: req.college._id });
     if (!book) return res.status(404).json({ message: 'Book not found' });
     if (book.availableCopies <= 0) return res.status(400).json({ message: 'Book is out of stock' });
     
+    let resolvedMemberType = memberType || 'Student';
     let member = await Student.findOne({ _id: memberId, collegeId: req.college._id });
     if (!member) {
       const Teacher = require('../models/Teacher');
       member = await Teacher.findOne({ _id: memberId, collegeId: req.college._id });
+      if (member) resolvedMemberType = 'Teacher';
     }
     if (!member) {
       const Employee = require('../models/Employee');
       member = await Employee.findOne({ _id: memberId, collegeId: req.college._id });
+      if (member) resolvedMemberType = 'Employee';
     }
     
-    const transactionId = await generateTransactionId();
+    const transactionId = await generateTransactionId(req.college._id);
     
     const resolvedName = member ? (member.studentName || `${member.firstName || ''} ${member.lastName || ''}`.trim() || member.name || 'Member') : 'Unknown Member';
 
@@ -390,7 +415,9 @@ exports.issueBook = async (req, res) => {
       transactionId,
       bookId,
       studentId: memberId,
+      memberType: ['Student', 'Teacher', 'HOD', 'Employee', 'Staff'].includes(resolvedMemberType) ? resolvedMemberType : 'Student',
       memberName: resolvedName,
+      borrowType: ['Standard', 'Reference Only', 'Book Bank'].includes(borrowType) ? borrowType : 'Standard',
       dueDate,
       remarks,
       collegeId: req.college._id,
@@ -448,16 +475,19 @@ exports.returnBook = async (req, res) => {
 
     if (totalFine > 0) {
       if (fineAction === 'collect_now') {
-        const paid = Number(paidAmount) !== undefined && !isNaN(Number(paidAmount)) ? Number(paidAmount) : totalFine;
+        const hasExplicitPaid = paidAmount !== undefined && paidAmount !== null && paidAmount !== '' && !isNaN(Number(paidAmount));
+        const paid = Math.min(totalFine, Math.max(0, hasExplicitPaid ? Number(paidAmount) : totalFine));
         transaction.paidAmount = paid;
         transaction.paymentMode = paymentMode || 'Cash';
-        transaction.fineStatus = paid >= totalFine ? 'Paid' : 'Partially Paid';
-        transaction.paidAt = new Date();
+        transaction.fineStatus = paid >= totalFine ? 'Paid' : (paid > 0 ? 'Partially Paid' : 'Pending');
+        transaction.paidAt = paid > 0 ? new Date() : undefined;
         transaction.collectedBy = collector;
         
-        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const randStr = Math.floor(1000 + Math.random() * 9000);
-        transaction.receiptNumber = `LIB-RCP-${dateStr}-${randStr}`;
+        if (paid > 0) {
+          const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+          const randStr = Math.floor(1000 + Math.random() * 9000);
+          transaction.receiptNumber = `LIB-RCP-${dateStr}-${randStr}`;
+        }
       } else if (fineAction === 'waive') {
         transaction.paidAmount = 0;
         transaction.fineStatus = 'Waived';
@@ -478,7 +508,7 @@ exports.returnBook = async (req, res) => {
     
     await transaction.save();
     
-    const book = await LibraryBook.findOne({ _id: transaction.bookId });
+    const book = await LibraryBook.findOne({ _id: transaction.bookId, collegeId: req.college._id });
     if (book) {
       book.availableCopies += 1;
       if (book.status === 'Issued' && book.availableCopies > 0) {
@@ -586,22 +616,35 @@ exports.getFines = async (req, res) => {
 
 exports.collectFine = async (req, res) => {
   try {
-    const { transactionId, amount, paymentMode, collectorName, remarks } = req.body;
+    const { transactionId, amount, paymentMode, collectorName, remarks, action, waivedReason } = req.body;
     const transaction = await LibraryTransaction.findOne({ _id: transactionId, collegeId: req.college._id })
       .populate('studentId', 'firstName lastName studentName studentId enrollmentNo')
       .populate('bookId', 'title accessionNo');
     if (!transaction) return res.status(404).json({ message: 'Transaction not found' });
-    
+
+    if (action === 'waive') {
+      transaction.fineStatus = 'Waived';
+      transaction.paymentMode = 'Waived';
+      transaction.waivedReason = waivedReason || remarks || 'Authorized waiver';
+      transaction.collectedBy = collectorName || req.employee?.name || req.college?.name || 'Librarian';
+      await transaction.save();
+      return res.status(200).json({ message: 'Fine waived successfully', transaction });
+    }
+
+    const remaining = Math.max(0, (transaction.fineAmount || 0) - (transaction.paidAmount || 0));
     const payAmt = Number(amount) || 0;
     if (payAmt <= 0) {
       return res.status(400).json({ message: 'Invalid payment amount' });
+    }
+    if (payAmt > remaining) {
+      return res.status(400).json({ message: `Payment amount (₹${payAmt}) cannot exceed remaining balance (₹${remaining}).` });
     }
 
     transaction.paidAmount = (transaction.paidAmount || 0) + payAmt;
     transaction.paymentMode = paymentMode || 'Cash';
     transaction.fineStatus = transaction.paidAmount >= transaction.fineAmount ? 'Paid' : 'Partially Paid';
     transaction.paidAt = new Date();
-    transaction.collectedBy = collectorName || req.admin?.name || req.college?.name || 'Librarian';
+    transaction.collectedBy = collectorName || req.employee?.name || req.college?.name || 'Librarian';
     if (remarks) {
       transaction.remarks = (transaction.remarks ? `${transaction.remarks} | ` : '') + remarks;
     }
@@ -653,12 +696,12 @@ exports.getLostDamaged = async (req, res) => {
     for (let i = 0; i < records.length; i++) {
       let r = records[i];
       if (r.memberId) {
-        let member = await Student.findById(r.memberId).select('studentName firstName lastName enrollmentNo studentId rollNo').lean();
+        let member = await Student.findOne({ _id: r.memberId, collegeId: req.college._id }).select('studentName firstName lastName enrollmentNo studentId rollNo').lean();
         if (!member) {
-          member = await Teacher.findById(r.memberId).select('name firstName lastName employeeId').lean();
+          member = await Teacher.findOne({ _id: r.memberId, collegeId: req.college._id }).select('name firstName lastName employeeId').lean();
         }
         if (!member) {
-          member = await Employee.findById(r.memberId).select('name firstName lastName employeeId').lean();
+          member = await Employee.findOne({ _id: r.memberId, collegeId: req.college._id }).select('name firstName lastName employeeId').lean();
         }
         if (member) {
           r.memberId = {
@@ -726,7 +769,7 @@ exports.addLostDamaged = async (req, res) => {
       reportedBy = req.admin?.name || req.college?.adminName || req.college?.name || 'Library Admin';
     }
 
-    const caseNo = await generateCaseNo();
+    const caseNo = await generateCaseNo(req.college._id);
     const record = new LibraryLostDamaged({
       ...req.body,
       caseNo,
@@ -744,13 +787,36 @@ exports.addLostDamaged = async (req, res) => {
       collegeId: req.college._id
     });
     await record.save();
-    
+
+    // If this book copy was actively issued to the reporting member, settle/close that active issue
+    let settledActiveIssue = false;
+    if (book && memberId) {
+      const activeTxn = await LibraryTransaction.findOne({
+        collegeId: req.college._id,
+        bookId,
+        studentId: memberId,
+        status: { $in: ['Issued', 'Renewed', 'Overdue'] }
+      });
+      if (activeTxn) {
+        activeTxn.status = 'Returned';
+        activeTxn.returnDate = new Date();
+        activeTxn.condition = type === 'Lost' ? 'Lost' : 'Severely Damaged';
+        activeTxn.remarks = `${activeTxn.remarks ? activeTxn.remarks + ' | ' : ''}Closed via ${type} case ${caseNo}`;
+        await activeTxn.save();
+        settledActiveIssue = true;
+      }
+    }
+
     if (book) {
-       book.status = type === 'Lost' ? 'Lost' : 'Damaged';
-       if (book.availableCopies > 0) {
-          book.availableCopies -= 1;
-       }
-       await book.save();
+      if (!settledActiveIssue && book.availableCopies > 0) {
+        book.availableCopies -= 1;
+      }
+      if (book.availableCopies === 0) {
+        book.status = type === 'Lost' ? 'Lost' : 'Damaged';
+      } else {
+        book.status = 'Available';
+      }
+      await book.save();
     }
     
     res.status(201).json({ message: 'Record added successfully', record });
@@ -761,12 +827,27 @@ exports.addLostDamaged = async (req, res) => {
 
 exports.updateLostDamagedStatus = async (req, res) => {
   try {
+    const existing = await LibraryLostDamaged.findOne({ _id: req.params.id, collegeId: req.college._id });
+    if (!existing) return res.status(404).json({ message: 'Record not found' });
+
+    const prevStatus = existing.status;
+    const nextStatus = req.body.status || prevStatus;
     const record = await LibraryLostDamaged.findOneAndUpdate(
       { _id: req.params.id, collegeId: req.college._id },
-      req.body,
+      { ...req.body, ...(req.body.status ? { resolutionDate: new Date() } : {}) },
       { returnDocument: 'after' }
     );
-    if (!record) return res.status(404).json({ message: 'Record not found' });
+
+    // Restore copy availability when replacement is received
+    if (nextStatus === 'Replacement Received' && prevStatus !== 'Replacement Received' && existing.bookId) {
+      const book = await LibraryBook.findOne({ _id: existing.bookId, collegeId: req.college._id });
+      if (book) {
+        book.availableCopies = Math.min(book.totalCopies || 1, (book.availableCopies || 0) + 1);
+        if (book.availableCopies > 0) book.status = 'Available';
+        await book.save();
+      }
+    }
+
     res.status(200).json({ message: 'Record updated', record });
   } catch (error) {
     res.status(500).json({ message: 'Error updating record', error: error.message });
@@ -777,6 +858,17 @@ exports.deleteLostDamaged = async (req, res) => {
   try {
     const record = await LibraryLostDamaged.findOneAndDelete({ _id: req.params.id, collegeId: req.college._id });
     if (!record) return res.status(404).json({ message: 'Record not found' });
+
+    // Restore copy if deleting an unresolved lost/damaged claim
+    if (record.bookId && record.status === 'Pending Cost Recovery') {
+      const book = await LibraryBook.findOne({ _id: record.bookId, collegeId: req.college._id });
+      if (book) {
+        book.availableCopies = Math.min(book.totalCopies || 1, (book.availableCopies || 0) + 1);
+        if (book.availableCopies > 0) book.status = 'Available';
+        await book.save();
+      }
+    }
+
     res.status(200).json({ message: 'Record deleted' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting record', error: error.message });
@@ -822,7 +914,7 @@ exports.getDailyTransactions = async (req, res) => {
   try {
     const transactions = await LibraryTransaction.find({ collegeId: req.college._id })
       .populate('bookId', 'title')
-      .populate('studentId', 'firstName lastName')
+      .populate('studentId', 'studentName firstName lastName')
       .sort({ issueDate: -1 })
       .limit(50);
     res.status(200).json(transactions);
@@ -833,13 +925,16 @@ exports.getDailyTransactions = async (req, res) => {
 
 exports.getCustomReportData = async (req, res) => {
   try {
-    const { reportType, startDate, endDate } = req.query;
+    const { reportType, startDate, endDate, allTime } = req.query;
     const collegeId = req.college._id;
     
-    // Parse dates or default to last 30 days
+    // Parse dates, supporting explicit allTime preset or defaulting to last 30 days
+    const isAllTime = allTime === 'true';
     const end = endDate ? new Date(endDate) : new Date();
     end.setHours(23, 59, 59, 999);
-    const start = startDate ? new Date(startDate) : new Date(new Date().setDate(end.getDate() - 30));
+    const start = startDate
+      ? new Date(startDate)
+      : (isAllTime ? new Date(0) : new Date(new Date().setDate(end.getDate() - 30)));
     start.setHours(0, 0, 0, 0);
 
     const Teacher = require('../models/Teacher');
@@ -1577,10 +1672,16 @@ exports.getCustomReportData = async (req, res) => {
 
         const dateMap = {};
         txns.forEach(t => {
-          const d = (t.returnDate ? new Date(t.returnDate) : new Date(t.issueDate)).toISOString().split('T')[0];
-          if (!dateMap[d]) dateMap[d] = { issues: 0, returns: 0 };
-          if (t.returnDate && new Date(t.returnDate) >= start && new Date(t.returnDate) <= end) dateMap[d].returns++;
-          else dateMap[d].issues++;
+          if (t.issueDate && new Date(t.issueDate) >= start && new Date(t.issueDate) <= end) {
+            const iDate = new Date(t.issueDate).toISOString().split('T')[0];
+            if (!dateMap[iDate]) dateMap[iDate] = { issues: 0, returns: 0 };
+            dateMap[iDate].issues++;
+          }
+          if (t.returnDate && new Date(t.returnDate) >= start && new Date(t.returnDate) <= end) {
+            const rDate = new Date(t.returnDate).toISOString().split('T')[0];
+            if (!dateMap[rDate]) dateMap[rDate] = { issues: 0, returns: 0 };
+            dateMap[rDate].returns++;
+          }
         });
 
         const sortedDates = Object.keys(dateMap).sort();

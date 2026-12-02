@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const studentSchema = new mongoose.Schema({
-  studentId: { type: String, required: true, unique: true },
+  studentId: { type: String, required: true },
   studentName: { type: String, required: true },
   email: { type: String, default: 'student@example.com' },
   phone: { type: String, default: '+91 9000000000' },
@@ -24,7 +24,7 @@ const studentSchema = new mongoose.Schema({
   enrollmentDate: { type: Date, required: true },
   status: { type: String, enum: ['Active', 'Inactive', 'Graduated', 'Dropped'], default: 'Active' },
   // Portal credentials
-  username: { type: String, unique: true, sparse: true },
+  username: { type: String },
   password: { type: String, default: 'Student@123' },
 
   // --- Extended Details from Admission ---
@@ -83,5 +83,8 @@ const studentSchema = new mongoose.Schema({
   // Push notification device tokens
   fcmTokens: [{ type: String }]
 }, { timestamps: true });
+
+studentSchema.index({ studentId: 1, collegeId: 1 }, { unique: true });
+studentSchema.index({ username: 1, collegeId: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Student', studentSchema);

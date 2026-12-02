@@ -8,9 +8,11 @@ const StudyMaterial = require('../models/StudyMaterial');
 const Assignment = require('../models/Assignment');
 const Complaint = require('../models/Complaint');
 
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Helper to get teacher ID
 const getTeacherId = (req) => {
-  return req.teacher ? req.teacher._id : (req.employee ? req.employee._id : null);
+  return req.teacher ? req.teacher._id : (req.employee ? req.employee._id : (req.userRole === 'college_admin' ? req.college?._id : null));
 };
 
 const getYearFromSemester = (sem) => {
@@ -38,21 +40,22 @@ exports.getDashboardStats = async (req, res) => {
     }
     const classes = await SubjectAllocation.find(classQuery);
     
-    // Total students (sum of unique students across these classes)
-    let totalStudents = 0;
+    // Total unique students across these classes
     const studentQueries = classes.map(c => {
       const year = getYearFromSemester(c.semester);
-      let query = { 
-        collegeId, 
-        branch: new RegExp(c.courseName, 'i'), 
+      let query = {
+        collegeId,
+        branch: new RegExp(escapeRegex(c.courseName || ''), 'i'),
         status: 'Active'
       };
       if (year) query.year = year;
-      return Student.countDocuments(query);
+      return Student.find(query).select('_id').lean();
     });
-    
-    const studentsCounts = await Promise.all(studentQueries);
-    totalStudents = studentsCounts.reduce((a, b) => a + b, 0);
+
+    const studentsLists = await Promise.all(studentQueries);
+    const uniqueStudentIds = new Set();
+    studentsLists.forEach(list => list.forEach(s => uniqueStudentIds.add(String(s._id))));
+    const totalStudents = uniqueStudentIds.size;
 
     // Recent Notices count
     let noticeQuery = { collegeId, status: 'Published' };
@@ -249,8 +252,28 @@ exports.saveClassAttendance = async (req, res) => {
     });
 
     if (attendance) {
-      // Update existing record
-      attendance.records = records;
+      // Merge records so existing QR scans / prior entries for omitted students aren't wiped
+      const mergedMap = new Map();
+      (attendance.records || []).forEach(r => {
+        if (r.studentId) {
+          mergedMap.set(r.studentId.toString(), {
+            studentId: r.studentId,
+            status: r.status,
+            remarks: r.remarks || ''
+          });
+        }
+      });
+      records.forEach(r => {
+        if (r.studentId) {
+          const prev = mergedMap.get(r.studentId.toString());
+          mergedMap.set(r.studentId.toString(), {
+            studentId: r.studentId,
+            status: r.status,
+            remarks: r.remarks || prev?.remarks || ''
+          });
+        }
+      });
+      attendance.records = Array.from(mergedMap.values());
       attendance.teacherId = teacherId;
       await attendance.save();
     } else {
@@ -271,12 +294,25 @@ exports.saveClassAttendance = async (req, res) => {
   }
 };
 
-// Get notices targeted to this class
+// Get notices targeted to this class & staff notices
 exports.getClassNotices = async (req, res) => {
   try {
+    const teacherId = getTeacherId(req);
+    const teacherDept = req.teacher?.department || req.employee?.department || '';
     let query = { collegeId: req.college._id };
     if (!(req.teacher && req.teacher.designation === 'HOD')) {
-      query.postedById = getTeacherId(req);
+      const orFilters = [
+        { postedById: teacherId },
+        { status: 'Published', targetAudience: { $in: ['All Staff', 'All'] } }
+      ];
+      if (teacherDept) {
+        orFilters.push({
+          status: 'Published',
+          targetAudience: 'Specific Department',
+          department: new RegExp(escapeRegex(teacherDept), 'i')
+        });
+      }
+      query.$or = orFilters;
     }
     const notices = await Notice.find(query).sort({ createdAt: -1 });
 
@@ -290,6 +326,8 @@ exports.getClassNotices = async (req, res) => {
 exports.createClassNotice = async (req, res) => {
   try {
     const { title, details, targetAudience, department, link, dateOfPublishing } = req.body;
+    const allocation = await SubjectAllocation.findById(req.params.classId);
+    const resolvedDepartment = department || allocation?.department || req.teacher?.department || '';
     
     let pdfs = [];
     let images = [];
@@ -307,7 +345,7 @@ exports.createClassNotice = async (req, res) => {
       title,
       details,
       targetAudience: targetAudience || 'Specific Course',
-      department,
+      department: resolvedDepartment,
       link,
       pdfs,
       images,
@@ -325,7 +363,6 @@ exports.createClassNotice = async (req, res) => {
       const io = req.app.get('io');
       const connectedUsers = req.app.get('connectedUsers');
       const { notifyAudienceOfNotice } = require('../utils/studentNotificationHelper');
-      const allocation = await SubjectAllocation.findById(req.params.classId);
       const teacherName = newNotice.postedBy || 'Teacher';
 
       await notifyAudienceOfNotice({
@@ -333,7 +370,7 @@ exports.createClassNotice = async (req, res) => {
         title: `📢 Notice: ${title}`,
         message: details ? (details.length > 120 ? `${details.slice(0, 117)}...` : details) : title,
         targetAudience: newNotice.targetAudience,
-        department: allocation?.department || department,
+        department: resolvedDepartment,
         courseName: allocation?.courseName,
         semester: allocation?.semester,
         noticeId: newNotice.noticeId,
@@ -355,9 +392,14 @@ exports.createClassNotice = async (req, res) => {
 exports.deleteClassNotice = async (req, res) => {
   try {
     const { noticeId } = req.params;
-    const notice = await Notice.findOneAndDelete({ _id: noticeId, collegeId: req.college._id });
+    const teacherId = getTeacherId(req);
+    const deleteFilter = { _id: noticeId, collegeId: req.college._id };
+    if (!(req.teacher && req.teacher.designation === 'HOD') && req.userRole !== 'college_admin') {
+      deleteFilter.postedById = teacherId;
+    }
+    const notice = await Notice.findOneAndDelete(deleteFilter);
     if (!notice) {
-      return res.status(404).json({ message: 'Notice not found' });
+      return res.status(404).json({ message: 'Notice not found or not authorized to delete' });
     }
     res.json({ message: 'Notice deleted successfully' });
   } catch (error) {
@@ -453,10 +495,15 @@ exports.getClassAssignments = async (req, res) => {
     
     if (!allocation) return res.status(404).json({ message: 'Class not found' });
 
+    const semNum = String(allocation.semester || '').replace(/[^0-9]/g, '');
+    const semValues = semNum
+      ? [allocation.semester, Number(semNum), String(semNum), `Sem ${semNum}`, `Semester ${semNum}`]
+      : [allocation.semester];
+
     let query = {
       course: allocation.courseName,
       subject: allocation.subjectName,
-      semester: allocation.semester,
+      semester: { $in: semValues },
       collegeId: req.college._id
     };
     if (!(req.teacher && req.teacher.designation === 'HOD')) {
@@ -569,6 +616,27 @@ exports.createAssignment = async (req, res) => {
     const allocation = await SubjectAllocation.findById(classId);
     if (!allocation) return res.status(404).json({ message: 'Class not found' });
 
+    const semNum = String(allocation.semester || '').replace(/[^0-9]/g, '');
+    const normalizedSemester = semNum ? `Sem ${semNum}` : (allocation.semester || 'Sem 1');
+    const yearMatch = getYearFromSemester(semNum || allocation.semester);
+    const totalStudentsQuery = {
+      collegeId: req.college._id,
+      status: 'Active',
+      $or: [
+        { branch: new RegExp(escapeRegex(allocation.courseName || ''), 'i') },
+        { course: new RegExp(escapeRegex(allocation.courseName || ''), 'i') }
+      ]
+    };
+    if (yearMatch) {
+      totalStudentsQuery.$and = [{
+        $or: [
+          { semester: { $in: [allocation.semester, semNum, `Sem ${semNum}`, `Semester ${semNum}`] } },
+          { year: yearMatch }
+        ]
+      }];
+    }
+    const totalStudents = await Student.countDocuments(totalStudentsQuery);
+
     const newAssignment = new Assignment({
       assignmentId: 'ASN' + Date.now(),
       title,
@@ -577,13 +645,14 @@ exports.createAssignment = async (req, res) => {
       branch: allocation.courseName,
       department: allocation.department,
       subject: allocation.subjectName,
-      semester: allocation.semester,
-      section: 'A', // Assuming section A by default
+      semester: normalizedSemester,
+      section: allocation.section || 'All',
       fileUrl: fileUrl || '',
       fileName: fileName || '',
       assignedDate: new Date(),
       dueDate,
       totalMarks,
+      totalStudents,
       teacherId: getTeacherId(req),
       teacherName: allocation.teacherName,
       collegeId: req.college._id

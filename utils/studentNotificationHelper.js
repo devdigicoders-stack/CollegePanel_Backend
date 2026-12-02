@@ -234,8 +234,9 @@ const notifyStudentsOfClass = async ({
       if (targetBranch) {
         const cleanBranch = targetBranch.toLowerCase().replace(/[^a-z0-9]/g, '_');
         await sendTopicPush(`college_${collegeId}_branch_${cleanBranch}`, pushPayload).catch(() => {});
+      } else {
+        await sendTopicPush(`college_${collegeId}_students`, pushPayload).catch(() => {});
       }
-      await sendTopicPush(`college_${collegeId}_students`, pushPayload).catch(() => {});
     } catch (fcmErr) {
       console.warn('⚠️ FCM student push error:', fcmErr.message);
     }
@@ -292,14 +293,11 @@ const notifyAudienceOfNotice = async ({
       const admissionQuery = { collegeId, status: { $in: ['Approved', 'Confirmed', 'Admitted', 'Active'] } };
 
       if (audience === 'Hostel Residents') {
-        studentQuery.$or = [
-          { hostelRequired: new RegExp('^yes', 'i') },
-          { hostelRequired: 'Yes' }
-        ];
-        const count = await Student.countDocuments(studentQuery);
-        if (count === 0) {
-          delete studentQuery.$or; // fallback so alert is not dropped
-        }
+        const HostelAllocation = require('../models/HostelAllocation');
+        const activeAllocations = await HostelAllocation.find({ collegeId, status: 'Active' }).select('studentId');
+        const residentIds = activeAllocations.map(a => a.studentId).filter(Boolean);
+        studentQuery._id = { $in: residentIds };
+        admissionQuery._id = { $in: [] };
       } else {
         const filterTerm = (courseName || department || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (filterTerm && (audience === 'Specific Department' || audience === 'Specific Course')) {
@@ -390,11 +388,6 @@ const notifyAudienceOfNotice = async ({
       if (!seenIds.has('admin')) {
         seenIds.add('admin');
         targetRecipients.push({ id: 'admin', role: 'college_admin', link: '/notice' });
-      }
-      const cIdStr = collegeId?.toString();
-      if (cIdStr && !seenIds.has(cIdStr)) {
-        seenIds.add(cIdStr);
-        targetRecipients.push({ id: cIdStr, role: 'college_admin', link: '/notice' });
       }
     }
 
@@ -497,9 +490,16 @@ const notifyAudienceOfNotice = async ({
       }
 
       if (isStudentsTargeted) {
-        await sendTopicPush(`college_${collegeId}_students`, pushPayload).catch(() => {});
+        if (audience === 'Specific Department' || audience === 'Specific Course') {
+          const cleanTarget = (courseName || department || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+          if (cleanTarget) {
+            await sendTopicPush(`college_${collegeId}_branch_${cleanTarget}`, pushPayload).catch(() => {});
+          }
+        } else if (audience !== 'Hostel Residents') {
+          await sendTopicPush(`college_${collegeId}_students`, pushPayload).catch(() => {});
+        }
       }
-      if (isStaffTargeted) {
+      if (isStaffTargeted && audience !== 'Specific Department') {
         await sendTopicPush(`college_${collegeId}_teachers`, pushPayload).catch(() => {});
       }
     } catch (fcmErr) {

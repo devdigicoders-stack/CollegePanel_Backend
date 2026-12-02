@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const libraryLostDamagedSchema = new mongoose.Schema({
-  caseNo: { type: String, unique: true },
+  caseNo: { type: String },
   bookId: { type: mongoose.Schema.Types.ObjectId, ref: 'LibraryBook', required: true },
   accessionNo: { type: String, default: 'N/A' },
   bookTitle: { type: String, default: 'Unknown Book' },
@@ -16,5 +16,7 @@ const libraryLostDamagedSchema = new mongoose.Schema({
   notes: { type: String },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
+
+libraryLostDamagedSchema.index({ caseNo: 1, collegeId: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('LibraryLostDamaged', libraryLostDamagedSchema);

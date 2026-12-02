@@ -7,9 +7,12 @@ const mongoose = require('mongoose');
 
 router.use(collegeProtect);
 
-// Middleware to inject a dummy student for admins previewing the student portal
+// Middleware to inject a preview student only when an Admin previews the student portal
 router.use(async (req, res, next) => {
   if (!req.student) {
+    if (req.userRole !== 'college_admin') {
+      return res.status(403).json({ message: 'Student access required' });
+    }
     try {
       const student = await Student.findOne({ collegeId: req.college._id });
       if (student) {

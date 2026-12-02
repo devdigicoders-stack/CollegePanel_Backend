@@ -16,14 +16,16 @@ exports.getNotices = async (req, res) => {
         { targetAudience: { $regex: search, $options: 'i' } }
       ];
     }
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const pageNum = Math.max(1, parseInt(page) || 1);
+    const limitNum = Math.max(1, parseInt(limit) || 10);
+    const skip = (pageNum - 1) * limitNum;
     const data = await Notice.find(filter)
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit))
+      .limit(limitNum)
       .select('-__v');
     const total = await Notice.countDocuments(filter);
-    res.json({ data, total, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(total / parseInt(limit)) });
+    res.json({ data, total, page: pageNum, limit: limitNum, pages: Math.max(1, Math.ceil(total / limitNum)) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -120,13 +122,23 @@ exports.getNoticeById = async (req, res) => {
 
 exports.updateNotice = async (req, res) => {
   try {
+    const existingNotice = await Notice.findOne({ _id: req.params.id, ...collegeFilter(req) });
+    if (!existingNotice) return res.status(404).json({ message: 'Notice not found' });
+
+    const wasAlreadyPublished = existingNotice.status === 'Published';
     const payload = { ...req.body };
     if (req.files) {
       if (req.files['pdfs'] && req.files['pdfs'].length > 0) {
-        payload.pdfs = req.files['pdfs'].map(file => `/uploads/notices/${file.filename}`);
+        payload.pdfs = [
+          ...(existingNotice.pdfs || []),
+          ...req.files['pdfs'].map(file => `/uploads/notices/${file.filename}`)
+        ];
       }
       if (req.files['images'] && req.files['images'].length > 0) {
-        payload.images = req.files['images'].map(file => `/uploads/notices/${file.filename}`);
+        payload.images = [
+          ...(existingNotice.images || []),
+          ...req.files['images'].map(file => `/uploads/notices/${file.filename}`)
+        ];
       }
     }
     
@@ -135,9 +147,8 @@ exports.updateNotice = async (req, res) => {
       payload,
       { returnDocument: 'after', runValidators: true }
     ).select('-__v');
-    if (!notice) return res.status(404).json({ message: 'Notice not found' });
 
-    if (notice.status === 'Published') {
+    if (notice.status === 'Published' && !wasAlreadyPublished) {
       try {
         const io = req.app.get('io');
         const connectedUsers = req.app.get('connectedUsers');

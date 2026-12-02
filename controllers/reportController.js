@@ -15,6 +15,10 @@ const HostelAllocation = require('../models/HostelAllocation');
 const HostelLeaveOuting = require('../models/HostelLeaveOuting');
 const HostelIncident = require('../models/HostelIncident');
 const HostelVisitor = require('../models/HostelVisitor');
+const StockInventory = require('../models/StockInventory');
+const MessPurchaseRequest = require('../models/MessPurchaseRequest');
+const MessDailyConsumption = require('../models/MessDailyConsumption');
+const MessStudent = require('../models/MessStudent');
 const SecurityLog = require('../models/SecurityLog');
 const SecurityIncident = require('../models/SecurityIncident');
 const VehicleLog = require('../models/VehicleLog');
@@ -22,6 +26,8 @@ const Department = require('../models/Department');
 const Course = require('../models/Course');
 const Designation = require('../models/Designation');
 const SubjectAllocation = require('../models/SubjectAllocation');
+
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Helper to build date filter
 const buildDateFilter = (startDate, endDate, field = 'createdAt') => {
@@ -100,13 +106,13 @@ exports.getAdmissionsReport = async (req, res) => {
     const andConditions = [];
 
     if (status && status !== 'All') {
-      andConditions.push({ status: { $regex: new RegExp(`^${status.trim()}$`, 'i') } });
+      andConditions.push({ status: { $regex: new RegExp(`^${escapeRegex(status.trim())}$`, 'i') } });
     }
     if (stage && stage !== 'All') {
-      andConditions.push({ stage: { $regex: new RegExp(`^${stage.trim()}$`, 'i') } });
+      andConditions.push({ stage: { $regex: new RegExp(`^${escapeRegex(stage.trim())}$`, 'i') } });
     }
     if (course && course !== 'All') {
-      const cRegex = new RegExp(course.trim(), 'i');
+      const cRegex = new RegExp(escapeRegex(course.trim()), 'i');
       andConditions.push({
         $or: [
           { course: { $regex: cRegex } },
@@ -117,7 +123,7 @@ exports.getAdmissionsReport = async (req, res) => {
       });
     }
     if (search && search.trim()) {
-      const s = search.trim();
+      const s = escapeRegex(search.trim());
       andConditions.push({
         $or: [
           { appNo: { $regex: s, $options: 'i' } },
@@ -176,7 +182,7 @@ exports.getAdmissionsReport = async (req, res) => {
       const pendingBase = { ...baseFilter };
       const pendingStages = [
         { stage: { $regex: /verification/i } },
-        { stage: { $regex: /registration/i } },
+        { stage: { $regex: /application/i } },
         { status: { $regex: /pending/i } }
       ];
 
@@ -221,7 +227,7 @@ exports.getAcademicReport = async (req, res) => {
       const andConditions = [];
 
       if (course && course !== 'All') {
-        const cRegex = new RegExp(course.trim(), 'i');
+        const cRegex = new RegExp(escapeRegex(course.trim()), 'i');
         andConditions.push({
           $or: [
             { course: { $regex: cRegex } },
@@ -231,24 +237,24 @@ exports.getAcademicReport = async (req, res) => {
       }
 
       if (branch && branch !== 'All') {
-        andConditions.push({ branch: { $regex: new RegExp(branch.trim(), 'i') } });
+        andConditions.push({ branch: { $regex: new RegExp(escapeRegex(branch.trim()), 'i') } });
       }
 
       if (year && year !== 'All') {
         andConditions.push({
           $or: [
-            { year: { $regex: new RegExp(year.trim(), 'i') } },
-            { semester: { $regex: new RegExp(year.trim(), 'i') } }
+            { year: { $regex: new RegExp(escapeRegex(year.trim()), 'i') } },
+            { semester: { $regex: new RegExp(escapeRegex(year.trim()), 'i') } }
           ]
         });
       }
 
       if (status && status !== 'All') {
-        andConditions.push({ status: { $regex: new RegExp(`^${status.trim()}$`, 'i') } });
+        andConditions.push({ status: { $regex: new RegExp(`^${escapeRegex(status.trim())}$`, 'i') } });
       }
 
       if (search && search.trim()) {
-        const s = search.trim();
+        const s = escapeRegex(search.trim());
         andConditions.push({
           $or: [
             { studentId: { $regex: s, $options: 'i' } },
@@ -283,11 +289,11 @@ exports.getAcademicReport = async (req, res) => {
     } else if (reportType === 'Faculty Directory') {
       // Query actual Teacher model
       const teacherFilter = { collegeId, ...dateFilter };
-      if (department && department !== 'All') teacherFilter.department = department;
-      if (designation && designation !== 'All') teacherFilter.designation = designation;
+      if (department && department !== 'All') teacherFilter.department = { $regex: new RegExp(escapeRegex(department.trim()), 'i') };
+      if (designation && designation !== 'All') teacherFilter.designation = { $regex: new RegExp(escapeRegex(designation.trim()), 'i') };
       if (status && status !== 'All') teacherFilter.status = status;
       if (search && search.trim()) {
-        const s = search.trim();
+        const s = escapeRegex(search.trim());
         teacherFilter.$or = [
           { empId: { $regex: s, $options: 'i' } },
           { name: { $regex: s, $options: 'i' } },
@@ -312,15 +318,24 @@ exports.getAcademicReport = async (req, res) => {
     } else if (reportType === 'Assignments') {
       const assignmentFilter = { collegeId, ...dateFilter };
       if (course && course !== 'All') {
-        const cRegex = new RegExp(course.trim(), 'i');
+        const cRegex = new RegExp(escapeRegex(course.trim()), 'i');
         assignmentFilter.$or = [
           { course: { $regex: cRegex } },
+          { branch: { $regex: cRegex } },
           { subject: { $regex: cRegex } }
         ];
       }
       if (status && status !== 'All') assignmentFilter.status = status;
       if (search && search.trim()) {
-        assignmentFilter.title = { $regex: search.trim(), $options: 'i' };
+        const s = escapeRegex(search.trim());
+        assignmentFilter.$and = assignmentFilter.$and || [];
+        assignmentFilter.$and.push({
+          $or: [
+            { title: { $regex: s, $options: 'i' } },
+            { subject: { $regex: s, $options: 'i' } },
+            { assignmentId: { $regex: s, $options: 'i' } }
+          ]
+        });
       }
 
       const assignments = await Assignment.find(assignmentFilter).sort({ dueDate: 1 });
@@ -373,14 +388,22 @@ exports.getAcademicReport = async (req, res) => {
     } else if (reportType === 'Study Materials') {
       const matFilter = { collegeId, ...dateFilter };
       if (course && course !== 'All') {
-        const cRegex = new RegExp(course.trim(), 'i');
+        const cRegex = new RegExp(escapeRegex(course.trim()), 'i');
         matFilter.$or = [
           { course: { $regex: cRegex } },
+          { branch: { $regex: cRegex } },
           { subject: { $regex: cRegex } }
         ];
       }
       if (search && search.trim()) {
-        matFilter.title = { $regex: search.trim(), $options: 'i' };
+        const s = escapeRegex(search.trim());
+        matFilter.$and = matFilter.$and || [];
+        matFilter.$and.push({
+          $or: [
+            { title: { $regex: s, $options: 'i' } },
+            { subject: { $regex: s, $options: 'i' } }
+          ]
+        });
       }
 
       const materials = await StudyMaterial.find(matFilter).sort({ createdAt: -1 });
@@ -444,7 +467,12 @@ exports.getHRReport = async (req, res) => {
       if (priority && priority !== 'All') compFilter.priority = priority;
       if (status && status !== 'All') compFilter.status = status;
       if (search && search.trim()) {
-        compFilter.complaintId = { $regex: search.trim(), $options: 'i' };
+        const s = escapeRegex(search.trim());
+        compFilter.$or = [
+          { complaintId: { $regex: s, $options: 'i' } },
+          { submittedBy: { $regex: s, $options: 'i' } },
+          { subject: { $regex: s, $options: 'i' } }
+        ];
       }
 
       const complaints = await Complaint.find(compFilter).sort({ createdAt: -1 });
@@ -565,7 +593,7 @@ exports.getLibraryReport = async (req, res) => {
         'Title': b.title,
         'Author': b.author || '-',
         'Category': b.category || '-',
-        'Shelf Location': b.shelfLocation || '-',
+        'Shelf Location': [b.shelf, b.rack].filter(Boolean).join(' / ') || '-',
         'Total Copies': b.totalCopies || b.copies || 1,
         'Available Copies': b.availableCopies ?? '-',
         'Status': b.status || 'Available'
@@ -771,6 +799,100 @@ exports.getSecurityReport = async (req, res) => {
     res.json({ columns, data });
   } catch (error) {
     res.status(500).json({ message: 'Error generating security report', error: error.message });
+  }
+};
+
+// ============ MESS REPORTS ============
+exports.getMessReport = async (req, res) => {
+  try {
+    const { reportType, startDate, endDate, status, category, search } = req.query;
+    const collegeId = req.college._id;
+
+    let data = [];
+    let columns = [];
+
+    if (reportType === 'Daily Consumption') {
+      const filter = { collegeId, ...buildDateFilter(startDate, endDate, 'date') };
+      if (category && category !== 'All') filter.mealType = category;
+      if (search && search.trim()) {
+        filter.item = { $regex: search.trim(), $options: 'i' };
+      }
+
+      const logs = await MessDailyConsumption.find(filter).sort({ date: -1, createdAt: -1 });
+      columns = ['Date', 'Meal Type', 'Item Used', 'Quantity', 'Est. Cost (₹)', 'Students Served', 'Logged By'];
+      data = logs.map(l => ({
+        'Date': l.date ? new Date(l.date).toLocaleDateString('en-IN') : '-',
+        'Meal Type': l.mealType || '-',
+        'Item Used': l.item || '-',
+        'Quantity': `${l.quantityUsed ?? 0} ${l.unit || ''}`.trim(),
+        'Est. Cost (₹)': `₹${l.estimatedCost || 0}`,
+        'Students Served': l.studentsServed || 0,
+        'Logged By': l.recordedBy || 'Mess Manager'
+      }));
+    } else if (reportType === 'Stock Inventory') {
+      const filter = { collegeId };
+      if (category && category !== 'All') filter.category = category;
+      if (search && search.trim()) {
+        filter.item = { $regex: search.trim(), $options: 'i' };
+      }
+
+      const items = await StockInventory.find(filter).sort({ item: 1 });
+      columns = ['Item Name', 'Category', 'Available Qty', 'Min Threshold', 'Status', 'Last Restocked'];
+      data = items
+        .map(item => {
+          const itemStatus = item.quantity <= item.threshold ? 'Low Stock' : 'Healthy';
+          return { item, itemStatus };
+        })
+        .filter(({ itemStatus }) => !status || status === 'All' || itemStatus === status)
+        .map(({ item, itemStatus }) => ({
+          'Item Name': item.item,
+          'Category': item.category || 'Others',
+          'Available Qty': `${item.quantity} ${item.unit}`,
+          'Min Threshold': `${item.threshold} ${item.unit}`,
+          'Status': itemStatus,
+          'Last Restocked': item.lastRestocked ? new Date(item.lastRestocked).toLocaleDateString('en-IN') : '-'
+        }));
+    } else if (reportType === 'Purchase Requests') {
+      const filter = { collegeId, ...buildDateFilter(startDate, endDate, 'requestDate') };
+      if (status && status !== 'All') filter.status = status;
+      if (search && search.trim()) {
+        filter.$or = [
+          { item: { $regex: search.trim(), $options: 'i' } },
+          { vendor: { $regex: search.trim(), $options: 'i' } }
+        ];
+      }
+
+      const reqs = await MessPurchaseRequest.find(filter).sort({ requestDate: -1, createdAt: -1 });
+      columns = ['Item', 'Quantity', 'Estimated Cost (₹)', 'Vendor', 'Urgency', 'Status', 'Request Date'];
+      data = reqs.map(r => ({
+        'Item': r.item,
+        'Quantity': `${r.quantity} ${r.unit}`,
+        'Estimated Cost (₹)': `₹${r.estimatedCost || 0}`,
+        'Vendor': r.vendor || '-',
+        'Urgency': r.urgency || 'Normal',
+        'Status': r.status || 'Pending',
+        'Request Date': r.requestDate ? new Date(r.requestDate).toLocaleDateString('en-IN') : '-'
+      }));
+    } else if (reportType === 'Enrolled Students') {
+      const members = await MessStudent.find({ collegeId })
+        .populate('studentId', 'studentName studentId rollNo course branch')
+        .sort({ createdAt: -1 });
+      columns = ['Student Name', 'Student ID', 'Course / Branch', 'Meal Plan', 'Status', 'Joined Date'];
+      data = members
+        .filter(m => !status || status === 'All' || m.status === status)
+        .map(m => ({
+          'Student Name': m.studentId?.studentName || '-',
+          'Student ID': m.studentId?.rollNo || m.studentId?.studentId || '-',
+          'Course / Branch': [m.studentId?.course, m.studentId?.branch].filter(Boolean).join(' - ') || '-',
+          'Meal Plan': m.planType || 'Full Mess',
+          'Status': m.status || 'Active',
+          'Joined Date': m.joinedDate ? new Date(m.joinedDate).toLocaleDateString('en-IN') : '-'
+        }));
+    }
+
+    res.json({ columns, data });
+  } catch (error) {
+    res.status(500).json({ message: 'Error generating mess report', error: error.message });
   }
 };
 

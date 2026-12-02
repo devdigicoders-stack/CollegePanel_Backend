@@ -1,6 +1,10 @@
+const mongoose = require('mongoose');
 const Admission = require('../models/Admission');
 const Student = require('../models/Student');
+const College = require('../models/College');
 
+
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // @desc    Get all admissions for a specific college with pagination and filters
 // @route   GET /api/admissions
@@ -29,10 +33,11 @@ exports.getAdmissions = async (req, res) => {
 
     // Search filter (name, mobile, or appNo)
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { mobile: { $regex: search, $options: 'i' } },
-        { appNo: { $regex: search, $options: 'i' } }
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { mobile: { $regex: safeSearch, $options: 'i' } },
+        { appNo: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
@@ -91,8 +96,8 @@ exports.createAdmission = async (req, res) => {
       return res.status(400).json({ message: 'Application number is required' });
     }
 
-    // Check if appNo already exists
-    const existingAdmission = await Admission.findOne({ appNo });
+    // Check if appNo already exists for this college
+    const existingAdmission = await Admission.findOne({ appNo, collegeId: req.college._id });
     if (existingAdmission) {
       return res.status(400).json({ message: 'Application number already exists' });
     }
@@ -162,8 +167,13 @@ exports.createPublicAdmission = async (req, res) => {
     const { collegeId } = req.params;
     const { name, course, mobile, email, parentName, dob, gender, currentAddress, city, state, documents, ...otherFields } = req.body;
 
-    if (!collegeId) {
-      return res.status(400).json({ message: 'College ID is required' });
+    if (!collegeId || !mongoose.Types.ObjectId.isValid(collegeId)) {
+      return res.status(400).json({ message: 'Valid College ID is required' });
+    }
+
+    const college = await College.findById(collegeId).select('isActive collegeName');
+    if (!college || college.isActive === false) {
+      return res.status(404).json({ message: 'College portal is not active or not found' });
     }
 
     if (!course || !otherFields.branch || !otherFields.year || !otherFields.session) {
@@ -278,8 +288,8 @@ exports.createPublicAdmission = async (req, res) => {
           createdAt: new Date(),
           collegeId
         };
-        io.emit('new_admission_alert', socketPayload);
-        io.emit('admissions_updated', { collegeId });
+        io.to(`college_${collegeId}`).emit('new_admission_alert', socketPayload);
+        io.to(`college_${collegeId}`).emit('admissions_updated', { collegeId });
       }
     } catch (socketErr) {
       console.error('Error emitting Socket.IO alert:', socketErr.message);
@@ -344,7 +354,7 @@ exports.updateAdmission = async (req, res) => {
     if (admissionType) admission.admissionType = admissionType;
     if (stage) admission.stage = stage;
     if (status) admission.status = status;
-    if (remarks) admission.remarks = remarks;
+    if (remarks !== undefined) admission.remarks = remarks;
 
     await admission.save();
 
@@ -440,8 +450,9 @@ exports.registerStudent = async (req, res) => {
     // Find highest numerical suffix across both Student and Admission collections
     let maxNum = 0;
     
-    // Check existing Students for this year
+    // Check existing Students for this year (scoped to college)
     const existingStudents = await Student.find({
+      collegeId: req.college._id,
       studentId: new RegExp(`^STU${year}`)
     }).select('studentId rollNo').lean();
 
@@ -480,10 +491,10 @@ exports.registerStudent = async (req, res) => {
     let candidateEnrollNo = enrollNo || `ENR/${year}/${nextNum.toString().padStart(3, '0')}`;
     let candidateRollNo = rollNo || nextNum.toString().padStart(3, '0');
 
-    // Guarantee collision-free IDs by probing
+    // Guarantee collision-free IDs within this college by probing
     while (
-      await Student.findOne({ studentId: candidateStudentId }) ||
-      await Admission.findOne({ studentId: candidateStudentId, _id: { $ne: admission._id } })
+      await Student.findOne({ studentId: candidateStudentId, collegeId: req.college._id }) ||
+      await Admission.findOne({ studentId: candidateStudentId, collegeId: req.college._id, _id: { $ne: admission._id } })
     ) {
       nextNum++;
       candidateStudentId = `STU${year}${nextNum.toString().padStart(3, '0')}`;
@@ -501,7 +512,7 @@ exports.registerStudent = async (req, res) => {
     await admission.save();
 
     // Auto-create Student Record if not exists
-    let studentRecord = await Student.findOne({ studentId: admission.studentId });
+    let studentRecord = await Student.findOne({ studentId: admission.studentId, collegeId: req.college._id });
     if (!studentRecord) {
       // Collision-free unique username
       let baseUsername = `${admission.name.toLowerCase().replace(/[^a-z0-9]/g, '.')}.${nextNum.toString().padStart(3, '0')}`;
@@ -582,7 +593,12 @@ exports.registerStudent = async (req, res) => {
 
     res.json({
       message: 'Student registered successfully',
-      admission
+      admission,
+      credentials: studentRecord ? {
+        username: studentRecord.username,
+        password: studentRecord.password,
+        studentId: admission.studentId
+      } : null
     });
   } catch (error) {
     res.status(500).json({ message: 'Server error registering student', error: error.message });
@@ -637,10 +653,15 @@ exports.getDashboardStats = async (req, res) => {
 exports.getPublicFormOptions = async (req, res) => {
   try {
     const { collegeId } = req.params;
+    if (!collegeId || !mongoose.Types.ObjectId.isValid(collegeId)) {
+      return res.status(400).json({ message: 'Invalid College ID' });
+    }
     const Course = require('../models/Course');
-    const College = require('../models/College');
     const Department = require('../models/Department');
     const college = await College.findById(collegeId);
+    if (!college || college.isActive === false) {
+      return res.status(404).json({ message: 'College not found or inactive' });
+    }
 
     const branches = await Course.find({ collegeId, status: 'Active' }).select('name department -_id');
     const departments = await Department.find({ collegeId }).select('name -_id');
@@ -652,8 +673,10 @@ exports.getPublicFormOptions = async (req, res) => {
     }
 
     res.json({
-      collegeName: college ? college.collegeName : '',
+      collegeName: college.collegeName || '',
+      collegeLogo: college.logo || '',
       branches: Array.from(new Set(branches.map(b => b.name?.trim()).filter(Boolean))),
+      branchCourseMap: branches.map(b => ({ name: b.name?.trim(), course: b.department?.trim() })).filter(b => b.name),
       sessions,
       years: ['1st Year', '2nd Year', '3rd Year', '4th Year'],
       courses: departments.length > 0 

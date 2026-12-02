@@ -13,79 +13,155 @@ const Semester = require('../models/Semester');
 const Subject = require('../models/Subject');
 const Designation = require('../models/Designation');
 
-// Helper to assign master academics to a college
-const assignMasterAcademics = async (collegeId, academicsData) => {
+const MASTER_FILTER = {
+  $or: [{ collegeId: { $exists: false } }, { collegeId: null }]
+};
+
+const ACADEMIC_MODEL_CONFIG = [
+  {
+    key: 'courses',
+    Model: Course,
+    getMatchKey: (doc) => String(doc.code || '').trim().toLowerCase(),
+    buildFindQuery: (m, collegeId) => ({ code: m.code, collegeId })
+  },
+  {
+    key: 'departments',
+    Model: Department,
+    getMatchKey: (doc) => String(doc.name || '').trim().toLowerCase(),
+    buildFindQuery: (m, collegeId) => ({ name: m.name, collegeId })
+  },
+  {
+    key: 'semesters',
+    Model: Semester,
+    getMatchKey: (doc) => String(doc.semesterNumber ?? ''),
+    buildFindQuery: (m, collegeId) => ({ semesterNumber: m.semesterNumber, collegeId })
+  },
+  {
+    key: 'subjects',
+    Model: Subject,
+    getMatchKey: (doc) => String(doc.code || '').trim().toLowerCase(),
+    buildFindQuery: (m, collegeId) => ({ code: m.code, collegeId })
+  },
+  {
+    key: 'designations',
+    Model: Designation,
+    getMatchKey: (doc) => String(doc.name || '').trim().toLowerCase(),
+    buildFindQuery: (m, collegeId) => ({ name: m.name, collegeId })
+  }
+];
+
+// Build assignedMasterIds and assignedAcademics lists for a college
+const getCollegeAcademicsData = async (collegeId) => {
+  const assignedMasterIds = {
+    courses: [],
+    departments: [],
+    semesters: [],
+    subjects: [],
+    designations: []
+  };
+  const assignedAcademics = {
+    courses: [],
+    departments: [],
+    semesters: [],
+    subjects: [],
+    designations: []
+  };
+
+  await Promise.all(
+    ACADEMIC_MODEL_CONFIG.map(async ({ key, Model, getMatchKey }) => {
+      const [collegeDocs, masterDocs] = await Promise.all([
+        Model.find({ collegeId }).sort({ createdAt: -1 }).lean(),
+        Model.find(MASTER_FILTER).lean()
+      ]);
+
+      const masterById = new Map(masterDocs.map((m) => [String(m._id), m]));
+      const masterByKey = new Map(masterDocs.map((m) => [getMatchKey(m), m]));
+      const matchedIds = new Set();
+
+      assignedAcademics[key] = collegeDocs.map((doc) => {
+        const matchedMaster =
+          (doc.masterId && masterById.get(String(doc.masterId))) ||
+          masterByKey.get(getMatchKey(doc));
+
+        if (matchedMaster) {
+          matchedIds.add(String(matchedMaster._id));
+        }
+
+        return {
+          ...doc,
+          matchedMasterId: matchedMaster ? String(matchedMaster._id) : null,
+          isFromMaster: Boolean(matchedMaster)
+        };
+      });
+
+      assignedMasterIds[key] = Array.from(matchedIds);
+    })
+  );
+
+  return { assignedMasterIds, assignedAcademics };
+};
+
+// Helper to assign or sync master academics for a college
+const syncMasterAcademics = async (collegeId, academicsData, { removeUnselected = false } = {}) => {
   if (!academicsData) return;
-  
+
   try {
     const data = typeof academicsData === 'string' ? JSON.parse(academicsData) : academicsData;
-    
-    if (data.courses && data.courses.length > 0) {
-      const masters = await Course.find({ _id: { $in: data.courses } });
-      for (const m of masters) {
-        const exists = await Course.findOne({ code: m.code, collegeId });
-        if (!exists) {
-          const copy = m.toObject();
-          delete copy._id; delete copy.createdAt; delete copy.updatedAt;
-          copy.collegeId = collegeId;
-          await Course.create(copy);
+
+    for (const { key, Model, getMatchKey, buildFindQuery } of ACADEMIC_MODEL_CONFIG) {
+      if (!Array.isArray(data[key])) continue;
+
+      const selectedIdSet = new Set(data[key].map((v) => String(v)));
+      const [masters, collegeDocs] = await Promise.all([
+        Model.find(MASTER_FILTER).lean(),
+        Model.find({ collegeId }).lean()
+      ]);
+
+      const masterById = new Map(masters.map((m) => [String(m._id), m]));
+      const masterByKey = new Map(masters.map((m) => [getMatchKey(m), m]));
+
+      // Remove master-linked items that were unchecked during Edit College
+      if (removeUnselected) {
+        const idsToDelete = [];
+        for (const doc of collegeDocs) {
+          const matchedMaster =
+            (doc.masterId && masterById.get(String(doc.masterId))) ||
+            masterByKey.get(getMatchKey(doc));
+
+          if (matchedMaster && !selectedIdSet.has(String(matchedMaster._id))) {
+            idsToDelete.push(doc._id);
+          }
+        }
+        if (idsToDelete.length > 0) {
+          await Model.deleteMany({ _id: { $in: idsToDelete }, collegeId });
         }
       }
-    }
 
-    if (data.departments && data.departments.length > 0) {
-      const masters = await Department.find({ _id: { $in: data.departments } });
-      for (const m of masters) {
-        const exists = await Department.findOne({ name: m.name, collegeId });
-        if (!exists) {
-          const copy = m.toObject();
-          delete copy._id; delete copy.createdAt; delete copy.updatedAt;
-          copy.collegeId = collegeId;
-          await Department.create(copy);
-        }
-      }
-    }
-
-    if (data.semesters && data.semesters.length > 0) {
-      const masters = await Semester.find({ _id: { $in: data.semesters } });
-      for (const m of masters) {
-        const exists = await Semester.findOne({ semesterNumber: m.semesterNumber, collegeId });
-        if (!exists) {
-          const copy = m.toObject();
-          delete copy._id; delete copy.createdAt; delete copy.updatedAt;
-          copy.collegeId = collegeId;
-          await Semester.create(copy);
-        }
-      }
-    }
-
-    if (data.subjects && data.subjects.length > 0) {
-      const masters = await Subject.find({ _id: { $in: data.subjects } });
-      for (const m of masters) {
-        const exists = await Subject.findOne({ code: m.code, collegeId });
-        if (!exists) {
-          const copy = m.toObject();
-          delete copy._id; delete copy.createdAt; delete copy.updatedAt;
-          copy.collegeId = collegeId;
-          await Subject.create(copy);
-        }
-      }
-    }
-
-    if (data.designations && data.designations.length > 0) {
-      const masters = await Designation.find({ _id: { $in: data.designations } });
-      for (const m of masters) {
-        const exists = await Designation.findOne({ name: m.name, collegeId });
-        if (!exists) {
-          const copy = m.toObject();
-          delete copy._id; delete copy.createdAt; delete copy.updatedAt;
-          copy.collegeId = collegeId;
-          await Designation.create(copy);
+      // Add newly selected master items if not already present in the college
+      if (selectedIdSet.size > 0) {
+        const selectedMasters = masters.filter((m) => selectedIdSet.has(String(m._id)));
+        for (const m of selectedMasters) {
+          const exists = await Model.findOne({
+            collegeId,
+            $or: [{ masterId: m._id }, buildFindQuery(m, collegeId)]
+          });
+          if (!exists) {
+            const copy = { ...m };
+            delete copy._id;
+            delete copy.createdAt;
+            delete copy.updatedAt;
+            delete copy.__v;
+            copy.collegeId = collegeId;
+            copy.masterId = m._id;
+            await Model.create(copy);
+          } else if (!exists.masterId) {
+            await Model.updateOne({ _id: exists._id }, { $set: { masterId: m._id } });
+          }
         }
       }
     }
   } catch (error) {
-    console.error("Error assigning academics:", error);
+    console.error('Error syncing academics:', error);
   }
 };
 
@@ -181,7 +257,7 @@ exports.createCollege = async (req, res) => {
     });
 
     if (req.body.academics) {
-      await assignMasterAcademics(college._id, req.body.academics);
+      await syncMasterAcademics(college._id, req.body.academics, { removeUnselected: false });
     }
 
     if (college) {
@@ -273,9 +349,14 @@ exports.deleteCollege = async (req, res) => {
 // @access  Private/SuperAdmin
 exports.getCollegeById = async (req, res) => {
   try {
-    const college = await College.findById(req.params.id);
+    const college = await College.findById(req.params.id).lean();
     if (college) {
-      res.json(college);
+      const { assignedMasterIds, assignedAcademics } = await getCollegeAcademicsData(college._id);
+      res.json({
+        ...college,
+        assignedMasterIds,
+        assignedAcademics
+      });
     } else {
       res.status(404).json({ message: 'College not found' });
     }
@@ -392,12 +473,18 @@ exports.updateCollege = async (req, res) => {
     const updatedCollege = await college.save();
 
     if (req.body.academics) {
-      await assignMasterAcademics(college._id, req.body.academics);
+      await syncMasterAcademics(college._id, req.body.academics, { removeUnselected: true });
     }
+
+    const { assignedMasterIds, assignedAcademics } = await getCollegeAcademicsData(college._id);
 
     res.json({
       message: 'College updated successfully',
-      college: updatedCollege
+      college: {
+        ...updatedCollege.toObject(),
+        assignedMasterIds,
+        assignedAcademics
+      }
     });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -415,6 +502,10 @@ exports.getCollegeCategoryDetails = async (req, res) => {
     const directModelMap = {
       'teachers': Teacher,
       'departments': Department,
+      'courses': Course,
+      'semesters': Semester,
+      'subjects': Subject,
+      'designations': Designation,
       'employees': Employee,
       'students': Student,
       'admissions': Admission,

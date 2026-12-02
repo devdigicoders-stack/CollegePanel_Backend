@@ -10,6 +10,7 @@ const subjectSchema = new mongoose.Schema({
   theory: { type: Number, default: 0 },
   practical: { type: Number, default: 0 },
   syllabusCompletion: { type: Number, default: 0 },
+  masterId: { type: mongoose.Schema.Types.ObjectId, required: false },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: false }, // Optional for Master subjects
   status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' }
 }, { timestamps: true });

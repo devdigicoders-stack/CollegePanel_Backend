@@ -33,7 +33,7 @@ exports.getNotifications = async (req, res) => {
 exports.createNotification = async (req, res) => {
   try {
     const { notificationId, title, audience, type, publishedBy, dateOfPublishing, status } = req.body;
-    const existing = await Notification.findOne({ notificationId });
+    const existing = await Notification.findOne({ notificationId, collegeId: req.college._id });
     if (existing) {
       return res.status(400).json({ message: 'Notification ID already exists' });
     }
@@ -194,7 +194,7 @@ exports.getLiveNotifications = async (req, res) => {
     const collegeId = req.college?._id;
 
     let query = { collegeId };
-    if (req.userRole === 'college_admin' || req.userRole === 'Principal' || !req.employee) {
+    if (req.userRole === 'college_admin' || req.userRole === 'Principal') {
       query.$or = [
         { userId: 'admin' },
         { role: 'Admin' },
@@ -204,9 +204,7 @@ exports.getLiveNotifications = async (req, res) => {
     } else if (req.employee) {
       query.$or = [
         { userId: req.employee._id.toString() },
-        { userId: 'admin' },
-        { role: req.employee.role },
-        { role: 'Admin' }
+        { role: req.employee.role }
       ];
     } else if (req.teacher) {
       query.$or = [
@@ -215,6 +213,13 @@ exports.getLiveNotifications = async (req, res) => {
       ];
     } else if (req.student) {
       query.userId = req.student._id.toString();
+    } else {
+      query.$or = [
+        { userId: 'admin' },
+        { role: 'Admin' },
+        { role: 'college_admin' },
+        { userId: collegeId?.toString() }
+      ];
     }
 
     const notifications = await LiveNotification.find(query)
@@ -242,7 +247,7 @@ exports.markLiveNotificationsRead = async (req, res) => {
     }
 
     let query = { collegeId, isRead: false };
-    if (req.userRole === 'college_admin' || req.userRole === 'Principal' || !req.employee) {
+    if (req.userRole === 'college_admin' || req.userRole === 'Principal') {
       query.$or = [
         { userId: 'admin' },
         { role: 'Admin' },
@@ -252,12 +257,19 @@ exports.markLiveNotificationsRead = async (req, res) => {
     } else if (req.employee) {
       query.$or = [
         { userId: req.employee._id.toString() },
-        { userId: 'admin' }
+        { role: req.employee.role }
       ];
     } else if (req.teacher) {
       query.userId = req.teacher._id.toString();
     } else if (req.student) {
       query.userId = req.student._id.toString();
+    } else {
+      query.$or = [
+        { userId: 'admin' },
+        { role: 'Admin' },
+        { role: 'college_admin' },
+        { userId: collegeId?.toString() }
+      ];
     }
 
     await LiveNotification.updateMany(query, { $set: { isRead: true } });

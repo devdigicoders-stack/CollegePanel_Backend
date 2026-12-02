@@ -101,13 +101,18 @@ app.use('/api/notices', noticeRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/complaints', complaintRoutes);
 app.use('/api/placement', placementRoutes);
-app.use('/api/mess', messRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/study-materials', studyMaterialRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error(err.stack);
+  if (err.name === 'MulterError') {
+    const message = err.code === 'LIMIT_FILE_SIZE'
+      ? 'Uploaded file is too large. Maximum allowed size is 10MB.'
+      : err.message;
+    return res.status(400).json({ message, error: err.message });
+  }
   res.status(500).json({ message: 'Internal Server Error', error: err.message });
 });
 

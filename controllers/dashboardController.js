@@ -10,6 +10,9 @@ const HostelRoom = require('../models/HostelRoom');
 const HostelAllocation = require('../models/HostelAllocation');
 const SecurityLog = require('../models/SecurityLog');
 const SecurityIncident = require('../models/SecurityIncident');
+const Gatepass = require('../models/Gatepass');
+const HostelVisitor = require('../models/HostelVisitor');
+const Teacher = require('../models/Teacher');
 const Notice = require('../models/Notice');
 const Assignment = require('../models/Assignment');
 const Admission = require('../models/Admission');
@@ -46,27 +49,36 @@ exports.getOverview = async (req, res) => {
       Admission.countDocuments({ collegeId })
     ]);
 
-    // Faculty vs Staff breakdown
-    const facultyCount = await Employee.countDocuments({ collegeId, role: { $in: ['Teacher', 'HOD', 'Faculty'] } });
+    const newApplications = await Admission.countDocuments({ collegeId, createdAt: { $gte: startOfMonth } });
 
+    // Faculty vs Staff breakdown (merge Teachers collection + any Faculty employees)
+    const [teacherDocs, empFacultyCount] = await Promise.all([
+      Teacher.find({ collegeId }, 'department status'),
+      Employee.countDocuments({ collegeId, role: { $in: ['Teacher', 'HOD', 'Faculty'] } })
+    ]);
+    const facultyCount = teacherDocs.length + empFacultyCount;
 
-
-    const attendancePercent = 0;
-
-    // ── Monthly Student Registrations (last 12 months) ────────────────────────
+    // ── Monthly Student Registrations (this year) ─────────────────────────────
     const students = await Student.find({ collegeId }, 'createdAt enrollmentDate course branch');
+    const currentYear = now.getFullYear();
     const monthlyStudents = Array(12).fill(0);
     students.forEach(s => {
       const d = s.enrollmentDate || s.createdAt;
-      if (d) monthlyStudents[new Date(d).getMonth()]++;
+      if (d) {
+        const dt = new Date(d);
+        if (dt.getFullYear() === currentYear) monthlyStudents[dt.getMonth()]++;
+      }
     });
 
-    // ── Monthly Admissions ────────────────────────────────────────────────────
+    // ── Monthly Admissions (this year) ────────────────────────────────────────
     const admissions = await Admission.find({ collegeId }, 'createdAt stage');
     const monthlyAdmissions = Array(12).fill(0);
     const admissionsByStage = {};
     admissions.forEach(a => {
-      if (a.createdAt) monthlyAdmissions[new Date(a.createdAt).getMonth()]++;
+      if (a.createdAt) {
+        const dt = new Date(a.createdAt);
+        if (dt.getFullYear() === currentYear) monthlyAdmissions[dt.getMonth()]++;
+      }
       admissionsByStage[a.stage] = (admissionsByStage[a.stage] || 0) + 1;
     });
 
@@ -125,14 +137,14 @@ exports.getOverview = async (req, res) => {
     const hostelAvailable = hostelCapacity - hostelOccupied;
 
     // ── Security Stats ────────────────────────────────────────────────────────
-    const securityToday = await SecurityLog.countDocuments({
-      collegeId,
-      createdAt: { $gte: today, $lte: endOfDay }
-    });
-    const openIncidents = await SecurityIncident.countDocuments({
-      collegeId,
-      status: { $in: ['Open', 'Under Investigation'] }
-    });
+    const [securityToday, openIncidents, securityVisitorsToday, hostelVisitorsToday, activeGatepasses] = await Promise.all([
+      SecurityLog.countDocuments({ collegeId, createdAt: { $gte: today, $lte: endOfDay } }),
+      SecurityIncident.countDocuments({ collegeId, status: { $in: ['Open', 'Under Investigation', 'Forwarded to Admin'] } }),
+      SecurityLog.countDocuments({ collegeId, logType: 'Visitor', createdAt: { $gte: today, $lte: endOfDay } }),
+      HostelVisitor.countDocuments({ collegeId, inTime: { $gte: today, $lte: endOfDay } }),
+      Gatepass.countDocuments({ collegeId, status: 'Approved', validUntil: { $gte: now } })
+    ]);
+    const todayVisitors = securityVisitorsToday + hostelVisitorsToday;
 
     // ── Complaint Breakdown ───────────────────────────────────────────────────
     const allComplaints = await Complaint.find({ collegeId }, 'status category');
@@ -163,6 +175,7 @@ exports.getOverview = async (req, res) => {
       totalSubjects,
       pendingComplaints,
       totalAdmissions,
+      newApplications,
 
       // Attendance removed
       attendance: {
@@ -203,7 +216,9 @@ exports.getOverview = async (req, res) => {
       // Security
       security: {
         todayLogs: securityToday,
-        openIncidents
+        openIncidents,
+        todayVisitors,
+        activeGatepasses
       },
 
       // Complaints

@@ -1,10 +1,10 @@
 const mongoose = require('mongoose');
 
 const libraryTransactionSchema = new mongoose.Schema({
-  transactionId: { type: String, unique: true },
+  transactionId: { type: String },
   bookId: { type: mongoose.Schema.Types.ObjectId, ref: 'LibraryBook', required: true },
   studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student' },
-  memberType: { type: String, enum: ['Student', 'Teacher', 'HOD', 'Employee'], default: 'Student' },
+  memberType: { type: String, enum: ['Student', 'Teacher', 'HOD', 'Employee', 'Staff'], default: 'Student' },
   memberName: { type: String },
   issueDate: { type: Date, required: true, default: Date.now },
   dueDate: { type: Date, required: true },
@@ -23,5 +23,7 @@ const libraryTransactionSchema = new mongoose.Schema({
   paidAt: { type: Date },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
+
+libraryTransactionSchema.index({ transactionId: 1, collegeId: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('LibraryTransaction', libraryTransactionSchema);

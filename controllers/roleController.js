@@ -86,7 +86,42 @@ const ensureDefaultRoles = async (collegeId) => {
         'Manage Hostel Inventory',
         'Add Hostel Notice',
         'View Students',
-        'View Complaints'
+        'View Complaints',
+        'Manage Complaints'
+      ]
+    },
+    {
+      name: 'Hostel Warden',
+      description: 'Hostel Warden managing Hostel operations and student leaves',
+      department: 'Hostel',
+      permissions: [
+        'View Hostels',
+        'Manage Rooms',
+        'Manage Allocations',
+        'View Hostel Reports',
+        'Approve Leave Outing',
+        'Reject Leave Outing',
+        'Log Check In',
+        'Log Check Out',
+        'Manage Hostel Inventory',
+        'Add Hostel Notice',
+        'View Students',
+        'View Complaints',
+        'Manage Complaints'
+      ]
+    },
+    {
+      name: 'Mess Manager',
+      description: 'Mess Manager for meal menu, kitchen stock, consumption and food complaints',
+      department: 'Mess',
+      permissions: [
+        'View Mess',
+        'Manage Mess Menu',
+        'Manage Mess Stock',
+        'Manage Mess Purchases',
+        'View Mess Reports',
+        'View Complaints',
+        'Manage Complaints'
       ]
     },
     {
@@ -312,11 +347,12 @@ exports.getAvailablePermissions = async (req, res) => {
       { category: 'Academics', permissions: ['View Courses', 'Manage Courses', 'View Departments', 'Manage Departments', 'View Subjects', 'Manage Subjects', 'View Sections', 'Manage Sections'] },
       { category: 'Fees', permissions: ['View Fees', 'Collect Fees', 'Generate Receipt', 'View Fee Reports', 'Manage Fee Structure'] },
       { category: 'Attendance', permissions: ['View Attendance', 'Mark Attendance', 'Edit Attendance', 'View Attendance Reports'] },
-      { category: 'Library', permissions: ['View Books', 'Add Book', 'Edit Book', 'Delete Book', 'Issue Book', 'Return Book'] },
-      { category: 'Hostel', permissions: ['View Hostels', 'Manage Rooms', 'Manage Allocations', 'View Hostel Reports'] },
-      { category: 'Security & Gate', permissions: ['View Security Dashboard', 'Log Student Entry/Exit', 'Scan Gate Pass', 'Log Vehicle Registry', 'Log Security Incident'] },
+      { category: 'Library', permissions: ['View Books', 'Add Book', 'Edit Book', 'Delete Book', 'Issue Book', 'Return Book', 'Collect Fine'] },
+      { category: 'Hostel', permissions: ['View Hostels', 'Manage Rooms', 'Manage Allocations', 'View Hostel Reports', 'Approve Leave Outing', 'Reject Leave Outing', 'Log Check In', 'Log Check Out', 'Manage Hostel Inventory', 'Add Hostel Notice'] },
+      { category: 'Mess Management', permissions: ['View Mess', 'Manage Mess Menu', 'Manage Mess Stock', 'Manage Mess Purchases', 'View Mess Reports'] },
+      { category: 'Security & Gate', permissions: ['View Security Dashboard', 'Log Student Entry/Exit', 'Scan Gate Pass', 'Log Vehicle Registry', 'Log Security Incident', 'Manage Visitors'] },
       { category: 'Student Portal', permissions: ['View Portal Dashboard', 'Submit Course Assignments', 'View Semester Results', 'Pay Fees Online', 'Apply For Outings'] },
-      { category: 'Notice Board', permissions: ['View Notices', 'Manage Notices'] },
+      { category: 'Notice Board', permissions: ['View Notices', 'Add Notice', 'Edit Notice', 'Delete Notice', 'Manage Notices', 'View Complaints', 'Manage Complaints'] },
       { category: 'Reports', permissions: ['View All Reports', 'Export Reports', 'Generate Custom Reports'] },
       { category: 'Settings', permissions: ['View Settings', 'Edit Settings', 'Manage Roles', 'Manage Permissions', 'System Configuration'] }
     ];

@@ -41,6 +41,10 @@ exports.getRooms = async (req, res) => {
 exports.addRoom = async (req, res) => {
   try {
     const { blockName, roomNumber, capacity, type } = req.body;
+    const duplicate = await HostelRoom.findOne({ blockName, roomNumber, collegeId: req.college._id });
+    if (duplicate) {
+      return res.status(400).json({ message: `Room ${blockName} - ${roomNumber} already exists.` });
+    }
     
     const newRoom = new HostelRoom({
       blockName, roomNumber, capacity, type,
@@ -58,13 +62,23 @@ exports.addRoom = async (req, res) => {
 exports.updateRoom = async (req, res) => {
   try {
     const { id } = req.params;
-    const updates = req.body;
+    const updates = { ...req.body };
+    const existing = await HostelRoom.findOne({ _id: id, collegeId: req.college._id });
+    if (!existing) return res.status(404).json({ message: 'Room not found' });
+
+    const nextCapacity = updates.capacity !== undefined ? Number(updates.capacity) : existing.capacity;
+    if (nextCapacity < existing.occupancy) {
+      return res.status(400).json({ message: `Capacity cannot be less than current occupancy (${existing.occupancy}).` });
+    }
+    if (updates.status !== 'Maintenance') {
+      updates.status = existing.occupancy >= nextCapacity ? 'Full' : 'Available';
+    }
+
     const room = await HostelRoom.findOneAndUpdate(
       { _id: id, collegeId: req.college._id },
       updates,
       { new: true }
     );
-    if (!room) return res.status(404).json({ message: 'Room not found' });
     res.status(200).json({ message: 'Room updated successfully', room });
   } catch (error) {
     res.status(500).json({ message: 'Error updating room', error: error.message });
@@ -78,7 +92,9 @@ exports.deleteRoom = async (req, res) => {
     const room = await HostelRoom.findOne({ _id: id, collegeId: req.college._id });
     if (!room) return res.status(404).json({ message: 'Room not found' });
     if (room.occupancy > 0) return res.status(400).json({ message: 'Cannot delete a room with active occupants. Vacate the room first.' });
-    await HostelRoom.deleteOne({ _id: id });
+    const activeAlloc = await HostelAllocation.countDocuments({ roomId: id, status: 'Active', collegeId: req.college._id });
+    if (activeAlloc > 0) return res.status(400).json({ message: 'Cannot delete room with active student allocations.' });
+    await HostelRoom.deleteOne({ _id: id, collegeId: req.college._id });
     res.status(200).json({ message: 'Room deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting room', error: error.message });
@@ -92,6 +108,7 @@ exports.allocateRoom = async (req, res) => {
     
     const room = await HostelRoom.findOne({ _id: roomId, collegeId: req.college._id });
     if (!room) return res.status(404).json({ message: 'Room not found' });
+    if (room.status === 'Maintenance') return res.status(400).json({ message: 'Room is currently under maintenance' });
     if (room.occupancy >= room.capacity) return res.status(400).json({ message: 'Room is full' });
     
     const student = await Student.findOne({ _id: studentId, collegeId: req.college._id });
@@ -124,7 +141,7 @@ exports.getAllocations = async (req, res) => {
     const { status } = req.query;
     const query = { collegeId: req.college._id };
     if (status && status !== 'All') query.status = status;
-    else query.status = 'Active'; // default: only active
+    else if (!status) query.status = 'Active'; // default: only active when status omitted
 
     const allocations = await HostelAllocation.find(query)
       .populate('roomId', 'blockName roomNumber')
@@ -354,13 +371,19 @@ exports.updateLeaveStatus = async (req, res) => {
         notifMessage += ` Instructions: ${remarks}`;
       }
 
-      await LiveNotification.create({
+      const notif = await LiveNotification.create({
         userId: leave.studentId._id,
         title: `Hostel ${leave.type} ${status}`,
         message: notifMessage,
         type: status === 'Approved' ? 'success' : 'danger',
+        link: '/student/hostel',
         collegeId: req.college._id
       });
+      const io = req.app.get('io');
+      if (io && leave.studentId?._id) {
+        const sId = String(leave.studentId._id);
+        io.to(`student_${sId}`).to(`user_${sId}`).emit('live_notification', notif);
+      }
     } catch (notifErr) {
       console.warn('Could not dispatch live notification:', notifErr.message);
     }

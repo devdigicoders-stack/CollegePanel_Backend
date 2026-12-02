@@ -1,6 +1,7 @@
 const Student = require('../models/Student');
 
 const collegeFilter = (req) => ({ collegeId: req.college._id });
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.getStudents = async (req, res) => {
   try {
@@ -25,12 +26,13 @@ exports.getStudents = async (req, res) => {
     }
 
     if (search && search !== '') {
+      const safeSearch = escapeRegex(search);
       query.$or = [
-        { studentName: { $regex: search, $options: 'i' } },
-        { studentId: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } },
-        { branch: { $regex: search, $options: 'i' } }
+        { studentName: { $regex: safeSearch, $options: 'i' } },
+        { studentId: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } },
+        { phone: { $regex: safeSearch, $options: 'i' } },
+        { branch: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
@@ -87,6 +89,9 @@ exports.updateStudent = async (req, res) => {
 
     res.json({ message: 'Student updated successfully', student });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Student ID or username already exists for this college' });
+    }
     res.status(500).json({ message: 'Error updating student', error: error.message });
   }
 };
@@ -106,10 +111,11 @@ exports.deleteStudent = async (req, res) => {
 exports.getStudentFilters = async (req, res) => {
   try {
     const match = collegeFilter(req);
-    const Student = require('../models/Student');
     const Admission = require('../models/Admission');
+    const Department = require('../models/Department');
+    const Course = require('../models/Course');
 
-    const [branchesS, yearsS, sessionsS, coursesS, branchesA, yearsA, sessionsA, coursesA] = await Promise.all([
+    const [branchesS, yearsS, sessionsS, coursesS, branchesA, yearsA, sessionsA, coursesA, masterDepts, masterBranches] = await Promise.all([
       Student.distinct('branch', match),
       Student.distinct('year', match),
       Student.distinct('session', match),
@@ -117,13 +123,15 @@ exports.getStudentFilters = async (req, res) => {
       Admission.distinct('branch', match),
       Admission.distinct('year', match),
       Admission.distinct('session', match),
-      Admission.distinct('course', match)
+      Admission.distinct('course', match),
+      Department.distinct('name', match),
+      Course.find({ ...match, status: 'Active' }).distinct('name')
     ]);
     
-    const allBranches = [...new Set([...branchesS, ...branchesA].map(b => b && typeof b === 'string' ? b.trim() : b).filter(Boolean))];
+    const allBranches = [...new Set([...branchesS, ...branchesA, ...masterBranches].map(b => b && typeof b === 'string' ? b.trim() : b).filter(Boolean))];
     const allYears = [...new Set([...yearsS, ...yearsA].map(y => y && typeof y === 'string' ? y.trim() : y).filter(Boolean))];
     const sessions = [...new Set([...sessionsS, ...sessionsA].map(s => s && typeof s === 'string' ? s.trim() : s).filter(Boolean))];
-    const allCourses = [...new Set([...coursesS, ...coursesA].map(c => c && typeof c === 'string' ? c.trim() : c).filter(Boolean))];
+    const allCourses = [...new Set([...coursesS, ...coursesA, ...masterDepts].map(c => c && typeof c === 'string' ? c.trim() : c).filter(Boolean))];
     
     // Generate dynamic sessions for the last 4 years and next 2 years
     const currentYear = new Date().getFullYear();
@@ -164,16 +172,22 @@ exports.addStudent = async (req, res) => {
     const count = await Student.countDocuments({ collegeId: req.college._id });
     let studentId = inputStudentId || `STU${yr}${String(count + 1).padStart(4, '0')}`;
 
-    // Avoid duplicate studentId
-    const existsById = await Student.findOne({ studentId });
+    // Avoid duplicate studentId within college
+    const existsById = await Student.findOne({ studentId, collegeId: req.college._id });
     if (existsById) {
+      if (inputStudentId) {
+        return res.status(400).json({ message: 'Student ID already exists for this college' });
+      }
       studentId = `STU${yr}${String(count + 1).padStart(4, '0')}${Math.floor(Math.random() * 90 + 10)}`;
     }
 
-    // Auto-generate portal credentials
-    const namePart = studentName.toLowerCase().replace(/\s+/g, '.');
+    // Auto-generate portal credentials (collision-free)
+    const namePart = studentName.toLowerCase().replace(/[^a-z0-9]/g, '.').replace(/^\.+|\.+$/g, '') || 'student';
     const ts = Date.now().toString().slice(-4);
-    const username = `${namePart}.${ts}`;
+    let username = `${namePart}.${ts}`;
+    while (await Student.findOne({ username })) {
+      username = `${namePart}.${Math.floor(1000 + Math.random() * 9000)}`;
+    }
     const password = `Student@${ts}`;
 
     const student = await Student.create({

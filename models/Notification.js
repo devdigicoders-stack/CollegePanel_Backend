@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const notificationSchema = new mongoose.Schema({
-  notificationId: { type: String, required: true, unique: true },
+  notificationId: { type: String, required: true },
   title: { type: String, required: true },
   audience: { type: String, enum: ['All Students', 'Specific Department', 'Specific Course', 'All Staff'], required: true },
   type: { type: String, enum: ['Announcement', 'SMS / Email', 'Notification'], default: 'Announcement' },
@@ -10,5 +10,7 @@ const notificationSchema = new mongoose.Schema({
   status: { type: String, enum: ['Published', 'Draft'], default: 'Draft' },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
+
+notificationSchema.index({ notificationId: 1, collegeId: 1 }, { unique: true });
 
 module.exports = mongoose.model('Notification', notificationSchema);

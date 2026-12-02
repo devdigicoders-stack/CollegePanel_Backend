@@ -18,6 +18,9 @@ exports.createMaterial = async (req, res) => {
       return res.status(400).json({ message: 'All required fields must be provided' });
     }
 
+    const uploaderObj = req.teacher || req.employee || req.admin || req.college;
+    const uploaderName = req.teacher?.name || req.employee?.name || req.admin?.name || req.college?.adminName || req.college?.collegeName || 'College Admin';
+
     const material = new StudyMaterial({
       title,
       subject,
@@ -26,7 +29,8 @@ exports.createMaterial = async (req, res) => {
       type,
       size: size || 'Unknown',
       fileUrl,
-      uploadedBy: req.admin ? req.admin._id : (req.teacher ? req.teacher._id : null),
+      uploadedBy: uploaderObj?._id || null,
+      uploadedByName: uploaderName,
       collegeId: req.college._id
     });
 
@@ -42,7 +46,6 @@ exports.createMaterial = async (req, res) => {
       const subjectDoc = await Subject.findOne({ name: subject, collegeId: req.college._id });
       const targetSemester = req.body.semester || subjectDoc?.semester || '';
       const targetDept = subjectDoc?.department || branchVal;
-      const uploaderName = req.teacher ? req.teacher.name : (req.admin ? req.admin.name : (req.college?.adminName || 'College Admin'));
 
       await notifyStudentsOfClass({
         collegeId: req.college._id,
