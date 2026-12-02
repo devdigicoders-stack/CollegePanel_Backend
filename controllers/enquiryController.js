@@ -24,9 +24,14 @@ exports.createEnquiry = async (req, res) => {
       });
     }
 
-    // Generate unique inquiry identifier
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const enquiryNo = `WEB-${new Date().getFullYear()}-${randomSuffix}`;
+    // Generate simple sequential enquiry ID (e.g. ENQ-001)
+    const totalEnquiries = await Enquiry.countDocuments();
+    let seq = totalEnquiries + 1;
+    let enquiryNo = `ENQ-${String(seq).padStart(3, '0')}`;
+    while (await Enquiry.exists({ enquiryNo })) {
+      seq += 1;
+      enquiryNo = `ENQ-${String(seq).padStart(3, '0')}`;
+    }
 
     const newEnquiry = await Enquiry.create({
       enquiryNo,
@@ -56,10 +61,12 @@ exports.createEnquiry = async (req, res) => {
       });
     }
 
-    // Send admin notification & customer confirmation emails without blocking API response
-    sendEnquiryEmails(newEnquiry).catch((mailError) => {
+    // Send admin notification & customer confirmation emails reliably before finishing request
+    try {
+      await sendEnquiryEmails(newEnquiry);
+    } catch (mailError) {
       console.error('Failed to dispatch enquiry emails:', mailError?.message || mailError);
-    });
+    }
 
     res.status(201).json({
       success: true,
