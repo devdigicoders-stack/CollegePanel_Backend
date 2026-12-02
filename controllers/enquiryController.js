@@ -1,4 +1,5 @@
 const Enquiry = require('../models/Enquiry');
+const { sendEnquiryEmails } = require('../utils/mailer');
 
 // @desc    Submit new website enquiry
 // @route   POST /api/enquiries
@@ -55,9 +56,14 @@ exports.createEnquiry = async (req, res) => {
       });
     }
 
+    // Send admin notification & customer confirmation emails without blocking API response
+    sendEnquiryEmails(newEnquiry).catch((mailError) => {
+      console.error('Failed to dispatch enquiry emails:', mailError?.message || mailError);
+    });
+
     res.status(201).json({
       success: true,
-      message: 'Thank you for connecting with DigiCampusPro! Our team will reach out shortly.',
+      message: 'Thank you for connecting with DigiCampus Pro by DigiCoders! Our team will reach out shortly.',
       data: newEnquiry
     });
   } catch (error) {
