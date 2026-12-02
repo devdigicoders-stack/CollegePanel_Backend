@@ -18,16 +18,27 @@ const allowedOrigins = [
   'https://college-panel-admin.vercel.app',
   'https://college-panel-super-admin.vercel.app',
   'https://admin.digicampuspro.com',
-  'https://admin.digicampuspro.com/',
   'https://superadmin.digicampuspro.com',
-  'https://superadmin.digicampuspro.com/',
   'https://digicampuspro.com',
-  'https://www.digicampuspro.com'
+  'https://www.digicampuspro.com',
+  'http://digicampuspro.com',
+  'http://www.digicampuspro.com',
+  'https://collegeerp.thedigicoders.com'
 ];
+
+const isAllowedOrigin = (origin) => {
+  if (!origin) return true;
+  const cleanOrigin = origin.replace(/\/$/, '');
+  if (allowedOrigins.includes(cleanOrigin)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin)) return true;
+  if (/^https?:\/\/([a-z0-9-]+\.)*digicampuspro\.com$/i.test(cleanOrigin)) return true;
+  if (/^https?:\/\/([a-z0-9-]+\.)*thedigicoders\.com$/i.test(cleanOrigin)) return true;
+  return false;
+};
 
 app.use(cors({
   origin: function (origin, callback) {
-    if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes(origin.replace(/\/$/, ''))) {
+    if (isAllowedOrigin(origin)) {
       callback(null, true);
     } else {
       callback(new Error('Not allowed by CORS'));
@@ -126,7 +137,10 @@ const server = http.createServer(app);
 // Setup Socket.io
 const io = new Server(server, {
   cors: {
-    origin: allowedOrigins,
+    origin: (origin, callback) => {
+      if (isAllowedOrigin(origin)) callback(null, true);
+      else callback(new Error('Not allowed by CORS'));
+    },
     methods: ['GET', 'POST'],
     credentials: true
   }
