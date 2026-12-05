@@ -26,6 +26,9 @@ router.route('/dashboard-stats')
 router.route('/my-classes')
   .get(collegeProtect, teacherPortalController.getMyClasses);
 
+router.route('/attendance/report')
+  .get(collegeProtect, teacherPortalController.getAttendanceReport);
+
 router.route('/class/:classId/students')
   .get(collegeProtect, teacherPortalController.getClassStudents);
 
@@ -53,6 +56,9 @@ router.route('/class/:classId/study-materials')
   .get(collegeProtect, teacherPortalController.getClassStudyMaterials)
   .post(collegeProtect, teacherPortalController.uploadStudyMaterial);
 
+router.route('/class/:classId/study-materials/:materialId')
+  .delete(collegeProtect, teacherPortalController.deleteStudyMaterial);
+
 router.route('/class/:classId/assignments')
   .get(collegeProtect, teacherPortalController.getClassAssignments)
   .post(collegeProtect, teacherPortalController.createAssignment);
@@ -60,6 +66,12 @@ router.route('/class/:classId/assignments')
 router.route('/my-complaints')
   .get(collegeProtect, teacherPortalController.getMyComplaints)
   .post(collegeProtect, teacherPortalController.submitComplaint);
+
+router.route('/department-complaints')
+  .get(collegeProtect, teacherPortalController.getDepartmentComplaints);
+
+router.route('/department-complaints/:id')
+  .put(collegeProtect, teacherPortalController.updateDepartmentComplaint);
 
 router.route('/live-notifications')
   .get(collegeProtect, teacherPortalController.getLiveNotifications)

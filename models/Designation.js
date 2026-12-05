@@ -11,5 +11,6 @@ const designationSchema = new mongoose.Schema({
 
 // Ensure name is unique per college
 designationSchema.index({ name: 1, collegeId: 1 }, { unique: true });
+designationSchema.index({ collegeId: 1, status: 1, level: 1, name: 1 });
 
 module.exports = mongoose.model('Designation', designationSchema);

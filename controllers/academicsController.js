@@ -5,12 +5,14 @@ const Course = require('../models/Course');
 const Semester = require('../models/Semester');
 const Subject = require('../models/Subject');
 const Section = require('../models/Section');
+const Session = require('../models/Session');
+const { invalidatePublicFormOptionsCache } = require('./admissionController');
 
 // ============ DEPARTMENTS ============
 
 exports.getDepartments = async (req, res) => {
   try {
-    const departments = await Department.find({ collegeId: req.college._id }).sort({ createdAt: -1 });
+    const departments = await Department.find({ collegeId: req.college._id }).sort({ createdAt: -1 }).lean();
     res.json(departments);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching departments', error: error.message });
@@ -44,6 +46,7 @@ exports.createDepartment = async (req, res) => {
       collegeId: req.college._id
     });
 
+    invalidatePublicFormOptionsCache(req.college._id);
     res.status(201).json({ message: 'Department created successfully', department });
   } catch (error) {
     res.status(500).json({ message: 'Error creating department', error: error.message });
@@ -65,6 +68,7 @@ exports.updateDepartment = async (req, res) => {
     if (totalFaculty !== undefined) department.totalFaculty = totalFaculty;
 
     await department.save();
+    invalidatePublicFormOptionsCache(req.college._id);
     res.json({ message: 'Department updated successfully', department });
   } catch (error) {
     res.status(500).json({ message: 'Error updating department', error: error.message });
@@ -79,6 +83,7 @@ exports.deleteDepartment = async (req, res) => {
     });
 
     if (!department) return res.status(404).json({ message: 'Department not found' });
+    invalidatePublicFormOptionsCache(req.college._id);
     res.json({ message: 'Department deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting department', error: error.message });
@@ -89,7 +94,7 @@ exports.deleteDepartment = async (req, res) => {
 
 exports.getCourses = async (req, res) => {
   try {
-    const courses = await Course.find({ collegeId: req.college._id }).sort({ createdAt: -1 });
+    const courses = await Course.find({ collegeId: req.college._id }).sort({ createdAt: -1 }).lean();
     res.json(courses);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching courses', error: error.message });
@@ -131,6 +136,7 @@ exports.createCourse = async (req, res) => {
       collegeId: req.college._id
     });
 
+    invalidatePublicFormOptionsCache(req.college._id);
     res.status(201).json({ message: 'Course created successfully', course });
   } catch (error) {
     res.status(500).json({ message: 'Error creating course', error: error.message });
@@ -157,6 +163,7 @@ exports.updateCourse = async (req, res) => {
     if (status) course.status = status;
 
     await course.save();
+    invalidatePublicFormOptionsCache(req.college._id);
     res.json({ message: 'Course updated successfully', course });
   } catch (error) {
     if (error.code === 11000) {
@@ -174,6 +181,7 @@ exports.deleteCourse = async (req, res) => {
     });
 
     if (!course) return res.status(404).json({ message: 'Course not found' });
+    invalidatePublicFormOptionsCache(req.college._id);
     res.json({ message: 'Course deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting course', error: error.message });
@@ -184,7 +192,7 @@ exports.deleteCourse = async (req, res) => {
 
 exports.getSemesters = async (req, res) => {
   try {
-    const semesters = await Semester.find({ collegeId: req.college._id }).sort({ semesterNumber: 1 });
+    const semesters = await Semester.find({ collegeId: req.college._id }).sort({ semesterNumber: 1 }).lean();
     res.json(semesters);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching semesters', error: error.message });
@@ -270,7 +278,7 @@ exports.deleteSemester = async (req, res) => {
 
 exports.getSubjects = async (req, res) => {
   try {
-    const subjects = await Subject.find({ collegeId: req.college._id }).sort({ courseName: 1, semester: 1 });
+    const subjects = await Subject.find({ collegeId: req.college._id }).sort({ courseName: 1, semester: 1 }).lean();
     res.json(subjects);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching subjects', error: error.message });
@@ -371,15 +379,15 @@ exports.getSections = async (req, res) => {
   try {
     const sections = await Section.find({ collegeId: req.college._id })
       .populate('classTeacher', 'name email mobile department designation')
-      .sort({ courseName: 1, name: 1 });
+      .sort({ courseName: 1, name: 1 })
+      .lean();
     
     // Format sections to include classTeacherName for display and preserve teacher ID for editing
-    const formattedSections = sections.map(section => {
-      const sectionObj = section.toObject();
-      sectionObj.classTeacherName = section.classTeacher ? section.classTeacher.name : (sectionObj.classTeacherName || 'N/A');
-      sectionObj.classTeacher = section.classTeacher ? (section.classTeacher._id ? section.classTeacher._id.toString() : section.classTeacher) : '';
-      return sectionObj;
-    });
+    const formattedSections = sections.map(sectionObj => ({
+      ...sectionObj,
+      classTeacherName: sectionObj.classTeacher ? sectionObj.classTeacher.name : (sectionObj.classTeacherName || 'N/A'),
+      classTeacher: sectionObj.classTeacher ? (sectionObj.classTeacher._id ? sectionObj.classTeacher._id.toString() : sectionObj.classTeacher) : ''
+    }));
     
     res.json(formattedSections);
   } catch (error) {
@@ -483,7 +491,8 @@ exports.deleteSection = async (req, res) => {
 exports.getAllocations = async (req, res) => {
   try {
     const allocations = await SubjectAllocation.find({ collegeId: req.college._id })
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
     res.json(allocations);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching allocations', error: error.message });
@@ -514,6 +523,7 @@ exports.createAllocation = async (req, res) => {
 
     const createdAllocations = [];
     const errors = [];
+    let skippedCount = 0;
 
     for (const crs of courses) {
       const courseDoc = await Course.findOne({ _id: crs, collegeId: req.college._id });
@@ -523,6 +533,11 @@ exports.createAllocation = async (req, res) => {
       }
 
       for (const sem of semesters) {
+        const semNum = Number(sem);
+        if (Number.isNaN(semNum)) {
+          errors.push(`Invalid semester value: ${sem}`);
+          continue;
+        }
         for (const sub of subjects) {
           const subjectDoc = await Subject.findOne({ _id: sub, collegeId: req.college._id });
           if (!subjectDoc) {
@@ -533,7 +548,7 @@ exports.createAllocation = async (req, res) => {
           const allocationExists = await SubjectAllocation.findOne({
             teacher,
             course: crs,
-            semester: sem,
+            semester: semNum,
             subject: sub,
             collegeId: req.college._id
           });
@@ -545,7 +560,7 @@ exports.createAllocation = async (req, res) => {
               course: crs,
               courseName: courseDoc.name,
               department: courseDoc.department,
-              semester: sem,
+              semester: semNum,
               subject: sub,
               subjectName: subjectDoc.name,
               subjectCode: subjectDoc.code,
@@ -553,14 +568,36 @@ exports.createAllocation = async (req, res) => {
               collegeId: req.college._id
             });
             createdAllocations.push(allocation);
+          } else {
+            skippedCount += 1;
           }
         }
       }
     }
 
+    if (createdAllocations.length === 0) {
+      if (skippedCount > 0 && errors.length === 0) {
+        return res.status(400).json({
+          message: 'Selected class and subject is already assigned to this teacher.',
+          createdCount: 0,
+          skippedCount,
+          errors
+        });
+      }
+      return res.status(400).json({
+        message: errors[0] || 'No allocations could be created.',
+        createdCount: 0,
+        skippedCount,
+        errors
+      });
+    }
+
+    const suffix = skippedCount > 0 ? ` (${skippedCount} already assigned)` : '';
+    const noun = createdAllocations.length === 1 ? 'allocation' : 'allocations';
     res.status(201).json({ 
-      message: `${createdAllocations.length} allocations created successfully`, 
+      message: `${createdAllocations.length} ${noun} created successfully${suffix}`, 
       createdCount: createdAllocations.length,
+      skippedCount,
       errors
     });
   } catch (error) {
@@ -637,5 +674,120 @@ exports.deleteAllocation = async (req, res) => {
     res.json({ message: 'Allocation deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting allocation', error: error.message });
+  }
+};
+
+// ============ SESSIONS ============
+
+exports.getSessions = async (req, res) => {
+  try {
+    const sessions = await Session.find({ collegeId: req.college._id })
+      .sort({ name: -1, createdAt: -1 })
+      .lean();
+    res.json(sessions);
+  } catch (error) {
+    res.status(500).json({ message: 'Error fetching sessions', error: error.message });
+  }
+};
+
+exports.getSessionById = async (req, res) => {
+  try {
+    const session = await Session.findOne({
+      _id: req.params.id,
+      collegeId: req.college._id
+    });
+    if (!session) return res.status(404).json({ message: 'Session not found' });
+    res.json(session);
+  } catch (error) {
+    res.status(500).json({ message: 'Error fetching session', error: error.message });
+  }
+};
+
+exports.createSession = async (req, res) => {
+  try {
+    const trimmedName = String(req.body.name || '').trim();
+    if (!trimmedName) {
+      return res.status(400).json({ message: 'Session name is required' });
+    }
+
+    const existing = await Session.findOne({
+      name: trimmedName,
+      collegeId: req.college._id
+    });
+    if (existing) {
+      return res.status(400).json({ message: 'Session already exists for this college' });
+    }
+
+    const docData = {
+      name: trimmedName,
+      status: req.body.status || 'Active',
+      collegeId: req.college._id
+    };
+    if (req.body.startDate) docData.startDate = req.body.startDate;
+    if (req.body.endDate) docData.endDate = req.body.endDate;
+
+    const session = await Session.create(docData);
+    invalidatePublicFormOptionsCache(req.college._id);
+    res.status(201).json({ message: 'Session created successfully', session });
+  } catch (error) {
+    res.status(500).json({ message: 'Error creating session', error: error.message });
+  }
+};
+
+exports.updateSession = async (req, res) => {
+  try {
+    const session = await Session.findOne({
+      _id: req.params.id,
+      collegeId: req.college._id
+    });
+    if (!session) return res.status(404).json({ message: 'Session not found' });
+
+    if (req.body.name !== undefined) {
+      const trimmedName = String(req.body.name || '').trim();
+      if (!trimmedName) {
+        return res.status(400).json({ message: 'Session name cannot be empty' });
+      }
+      if (trimmedName !== session.name) {
+        const duplicate = await Session.findOne({
+          _id: { $ne: session._id },
+          name: trimmedName,
+          collegeId: req.college._id
+        });
+        if (duplicate) {
+          return res.status(400).json({ message: 'Session name already exists for this college' });
+        }
+      }
+      session.name = trimmedName;
+    }
+
+    if (req.body.startDate !== undefined) {
+      session.startDate = req.body.startDate || undefined;
+    }
+    if (req.body.endDate !== undefined) {
+      session.endDate = req.body.endDate || undefined;
+    }
+    if (req.body.status) {
+      session.status = req.body.status;
+    }
+
+    await session.save();
+    invalidatePublicFormOptionsCache(req.college._id);
+    res.json({ message: 'Session updated successfully', session });
+  } catch (error) {
+    res.status(500).json({ message: 'Error updating session', error: error.message });
+  }
+};
+
+exports.deleteSession = async (req, res) => {
+  try {
+    const session = await Session.findOneAndDelete({
+      _id: req.params.id,
+      collegeId: req.college._id
+    });
+    if (!session) return res.status(404).json({ message: 'Session not found' });
+    invalidatePublicFormOptionsCache(req.college._id);
+    res.json({ message: 'Session deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ message: 'Error deleting session', error: error.message });
   }
 };

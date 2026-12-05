@@ -42,12 +42,15 @@ exports.getAssignments = async (req, res) => {
       }
     }
     const skip = (parseInt(page) - 1) * parseInt(limit);
-    const data = await Assignment.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit))
-      .select('-__v');
-    const total = await Assignment.countDocuments(filter);
+    const [data, total] = await Promise.all([
+      Assignment.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(parseInt(limit))
+        .select('-__v')
+        .lean(),
+      Assignment.countDocuments(filter)
+    ]);
     res.json({ data, total, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(total / parseInt(limit)) });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -222,24 +225,26 @@ exports.getAssignmentSubmissions = async (req, res) => {
       .sort({ submissionDate: -1 })
       .lean();
       
-    // Manually populate to support both Student and Admission collections
-    for (let sub of submissions) {
-      if (sub.studentId) {
-        let student = await Student.findById(sub.studentId, 'studentName studentId email').lean();
-        if (student) {
-          sub.studentId = student;
-        } else {
-          let applicant = await Admission.findById(sub.studentId, 'name appNo email').lean();
-          if (applicant) {
-            sub.studentId = {
-              _id: applicant._id,
-              studentName: applicant.name,
-              studentId: applicant.appNo,
-              email: applicant.email
-            };
-          } else {
-            sub.studentId = null;
-          }
+    // Batch-fetch Student and Admission records in 2 queries instead of N+1
+    const studentIds = Array.from(new Set(submissions.map(s => s.studentId).filter(Boolean).map(String)));
+    if (studentIds.length > 0) {
+      const students = await Student.find({ _id: { $in: studentIds } }, 'studentName studentId email').lean();
+      const studentMap = new Map(students.map(s => [String(s._id), s]));
+      const missingIds = studentIds.filter(id => !studentMap.has(id));
+      const applicants = missingIds.length > 0
+        ? await Admission.find({ _id: { $in: missingIds } }, 'name appNo email').lean()
+        : [];
+      const applicantMap = new Map(applicants.map(a => [String(a._id), {
+        _id: a._id,
+        studentName: a.name,
+        studentId: a.appNo,
+        email: a.email
+      }]));
+
+      for (const sub of submissions) {
+        if (sub.studentId) {
+          const idStr = String(sub.studentId);
+          sub.studentId = studentMap.get(idStr) || applicantMap.get(idStr) || null;
         }
       }
     }
@@ -309,16 +314,17 @@ exports.getAssignmentStats = async (req, res) => {
     }
     if (subject && subject !== 'All Subjects') filter.subject = subject;
 
-    const total = await Assignment.countDocuments(filter);
-    const pending = await Assignment.countDocuments({ ...filter, status: 'Pending' });
-    const submitted = await Assignment.countDocuments({ ...filter, status: 'Submitted' });
-    const graded = await Assignment.countDocuments({ ...filter, status: 'Graded' });
-    const overdue = await Assignment.countDocuments({ ...filter, status: 'Overdue' });
-
-    const byCourse = await Assignment.aggregate([
-      { $match: filter },
-      { $group: { _id: '$course', count: { $sum: 1 } } },
-      { $sort: { count: -1 } }
+    const [total, pending, submitted, graded, overdue, byCourse] = await Promise.all([
+      Assignment.countDocuments(filter),
+      Assignment.countDocuments({ ...filter, status: 'Pending' }),
+      Assignment.countDocuments({ ...filter, status: 'Submitted' }),
+      Assignment.countDocuments({ ...filter, status: 'Graded' }),
+      Assignment.countDocuments({ ...filter, status: 'Overdue' }),
+      Assignment.aggregate([
+        { $match: filter },
+        { $group: { _id: '$course', count: { $sum: 1 } } },
+        { $sort: { count: -1 } }
+      ])
     ]);
 
     res.json({
@@ -333,7 +339,8 @@ exports.getTeachers = async (req, res) => {
   try {
     const teachers = await Teacher.find({ collegeId: req.college._id })
       .select('name empId department designation')
-      .sort({ name: 1 });
+      .sort({ name: 1 })
+      .lean();
     res.json(teachers);
   } catch (error) {
     res.status(500).json({ message: error.message });

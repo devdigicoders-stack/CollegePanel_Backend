@@ -32,5 +32,6 @@ const roleSchema = new mongoose.Schema({
 
 // Compound index for unique role name per college
 roleSchema.index({ name: 1, collegeId: 1 }, { unique: true });
+roleSchema.index({ collegeId: 1, status: 1 });
 
 module.exports = mongoose.model('Role', roleSchema);

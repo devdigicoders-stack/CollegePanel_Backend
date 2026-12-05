@@ -55,6 +55,7 @@ router.route('/live-notifications')
   .put(collegeProtect, studentPortalController.markNotificationsRead);
 
 // Phase 4 Routes
+router.get('/complaints/options', studentPortalController.getComplaintOptions);
 router.get('/complaints', studentPortalController.getComplaints);
 router.post('/complaints', studentPortalController.createComplaint);
 router.get('/placements', studentPortalController.getPlacements);

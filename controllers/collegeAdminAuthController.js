@@ -351,131 +351,144 @@ exports.updateProfile = async (req, res) => {
     
     // 1. Check if it's an employee
     if (req.employee) {
-      if (name) req.employee.name = name;
-      if (email) req.employee.email = email.trim().toLowerCase();
-      if (mobile !== undefined) req.employee.mobile = mobile;
+      const empDoc = await Employee.findById(req.employee._id);
+      if (!empDoc) {
+        return res.status(404).json({ message: 'Employee account not found' });
+      }
+      if (name) empDoc.name = name;
+      if (email) empDoc.email = email.trim().toLowerCase();
+      if (mobile !== undefined) empDoc.mobile = mobile;
       if (req.file) {
-        req.employee.profilePhoto = `/uploads/${req.file.filename}`;
+        empDoc.profilePhoto = `/uploads/${req.file.filename}`;
       }
       
       if (currentPassword && newPassword) {
-        if (req.employee.password !== currentPassword) {
+        if (empDoc.password !== currentPassword) {
           return res.status(400).json({ message: 'Incorrect current password' });
         }
-        req.employee.password = newPassword;
+        empDoc.password = newPassword;
       }
       
-      await req.employee.save();
+      await empDoc.save();
       return res.json({
         message: 'Profile updated successfully',
         user: {
-          name: req.employee.name,
-          email: req.employee.email,
-          mobile: req.employee.mobile || '',
-          profilePhoto: req.employee.profilePhoto || ''
+          name: empDoc.name,
+          email: empDoc.email,
+          mobile: empDoc.mobile || '',
+          profilePhoto: empDoc.profilePhoto || ''
         }
       });
     }
 
     // 2. Check if it's a teacher
     if (req.teacher) {
-      if (name) req.teacher.name = name;
-      if (email) req.teacher.email = email.trim().toLowerCase();
-      if (mobile !== undefined) req.teacher.mobile = mobile;
+      const teacherDoc = await Teacher.findById(req.teacher._id);
+      if (!teacherDoc) {
+        return res.status(404).json({ message: 'Teacher account not found' });
+      }
+      if (name) teacherDoc.name = name;
+      if (email) teacherDoc.email = email.trim().toLowerCase();
+      if (mobile !== undefined) teacherDoc.mobile = mobile;
       if (req.file) {
-        req.teacher.profileImage = `/uploads/${req.file.filename}`;
+        teacherDoc.profileImage = `/uploads/${req.file.filename}`;
       }
 
       if (currentPassword && newPassword) {
-        if (req.teacher.password !== currentPassword) {
+        if (teacherDoc.password !== currentPassword) {
           return res.status(400).json({ message: 'Incorrect current password' });
         }
-        req.teacher.password = newPassword;
+        teacherDoc.password = newPassword;
       }
 
-      await req.teacher.save();
+      await teacherDoc.save();
       return res.json({
         message: 'Profile updated successfully',
         user: {
-          name: req.teacher.name,
-          email: req.teacher.email,
-          mobile: req.teacher.mobile || '',
-          profilePhoto: req.teacher.profileImage || ''
+          name: teacherDoc.name,
+          email: teacherDoc.email,
+          mobile: teacherDoc.mobile || '',
+          profilePhoto: teacherDoc.profileImage || ''
         }
       });
     }
     
     // 3. Check if it's the direct college admin
     if (req.college && req.userRole === 'college_admin') {
-      if (collegeCode && collegeCode.trim() !== '' && collegeCode.trim() !== req.college.collegeCode) {
-        const codeExists = await College.findOne({ collegeCode: collegeCode.trim(), _id: { $ne: req.college._id } });
+      const collegeDoc = await College.findById(req.college._id);
+      if (!collegeDoc) {
+        return res.status(404).json({ message: 'College account not found' });
+      }
+
+      if (collegeCode && collegeCode.trim() !== '' && collegeCode.trim() !== collegeDoc.collegeCode) {
+        const codeExists = await College.findOne({ collegeCode: collegeCode.trim(), _id: { $ne: collegeDoc._id } }).select('_id').lean();
         if (codeExists) {
           return res.status(400).json({ message: 'College code already exists' });
         }
-        req.college.collegeCode = collegeCode.trim();
+        collegeDoc.collegeCode = collegeCode.trim();
       }
 
-      if (email && email.trim() !== '' && email.trim() !== req.college.adminEmail) {
-        const emailExists = await College.findOne({ adminEmail: email.trim(), _id: { $ne: req.college._id } });
+      if (email && email.trim() !== '' && email.trim() !== collegeDoc.adminEmail) {
+        const emailExists = await College.findOne({ adminEmail: email.trim(), _id: { $ne: collegeDoc._id } }).select('_id').lean();
         if (emailExists) {
           return res.status(400).json({ message: 'Admin email already in use' });
         }
-        req.college.adminEmail = email.trim();
+        collegeDoc.adminEmail = email.trim();
       }
 
-      if (name && name.trim() !== '') req.college.adminName = name.trim();
-      if (mobile !== undefined) req.college.adminMobile = mobile;
+      if (name && name.trim() !== '') collegeDoc.adminName = name.trim();
+      if (mobile !== undefined) collegeDoc.adminMobile = mobile;
 
-      if (collegeName && collegeName.trim() !== '') req.college.collegeName = collegeName.trim();
+      if (collegeName && collegeName.trim() !== '') collegeDoc.collegeName = collegeName.trim();
       if (collegeType && ['Government', 'Private', 'Aided', 'PPP'].includes(collegeType)) {
-        req.college.collegeType = collegeType;
+        collegeDoc.collegeType = collegeType;
       }
-      if (aicteCode !== undefined) req.college.aicteCode = aicteCode;
-      if (affiliationNumber !== undefined) req.college.affiliationNumber = affiliationNumber;
-      if (establishedYear !== undefined) req.college.establishedYear = establishedYear;
-      if (contactNumber !== undefined) req.college.contactNumber = contactNumber;
-      if (website !== undefined) req.college.website = website;
-      if (officialEmail !== undefined) req.college.officialEmail = officialEmail;
-      if (address !== undefined) req.college.address = address;
-      if (city !== undefined) req.college.city = city;
-      if (district !== undefined) req.college.district = district;
-      if (state !== undefined) req.college.state = state;
-      if (pinCode !== undefined) req.college.pinCode = pinCode;
-      if (principalName !== undefined) req.college.principalName = principalName;
-      if (principalEmail !== undefined) req.college.principalEmail = principalEmail;
-      if (principalQualification !== undefined) req.college.principalQualification = principalQualification;
+      if (aicteCode !== undefined) collegeDoc.aicteCode = aicteCode;
+      if (affiliationNumber !== undefined) collegeDoc.affiliationNumber = affiliationNumber;
+      if (establishedYear !== undefined) collegeDoc.establishedYear = establishedYear;
+      if (contactNumber !== undefined) collegeDoc.contactNumber = contactNumber;
+      if (website !== undefined) collegeDoc.website = website;
+      if (officialEmail !== undefined) collegeDoc.officialEmail = officialEmail;
+      if (address !== undefined) collegeDoc.address = address;
+      if (city !== undefined) collegeDoc.city = city;
+      if (district !== undefined) collegeDoc.district = district;
+      if (state !== undefined) collegeDoc.state = state;
+      if (pinCode !== undefined) collegeDoc.pinCode = pinCode;
+      if (principalName !== undefined) collegeDoc.principalName = principalName;
+      if (principalEmail !== undefined) collegeDoc.principalEmail = principalEmail;
+      if (principalQualification !== undefined) collegeDoc.principalQualification = principalQualification;
 
       if (lat !== undefined || lng !== undefined) {
         const parsedLat = lat === '' || lat === null ? null : Number(lat);
         const parsedLng = lng === '' || lng === null ? null : Number(lng);
-        req.college.location = {
+        collegeDoc.location = {
           lat: parsedLat !== null && !Number.isNaN(parsedLat) ? parsedLat : null,
           lng: parsedLng !== null && !Number.isNaN(parsedLng) ? parsedLng : null
         };
       }
 
       if (req.file) {
-        req.college.collegeLogo = `/uploads/${req.file.filename}`;
+        collegeDoc.collegeLogo = `/uploads/${req.file.filename}`;
       }
       
       if (currentPassword && newPassword) {
-        if (!(await req.college.matchPassword(currentPassword))) {
+        if (!(await collegeDoc.matchPassword(currentPassword))) {
           return res.status(400).json({ message: 'Incorrect current password' });
         }
-        req.college.password = newPassword;
-        req.college.rawPassword = newPassword;
+        collegeDoc.password = newPassword;
+        collegeDoc.rawPassword = newPassword;
       }
       
-      await req.college.save();
+      await collegeDoc.save();
       return res.json({
         message: 'Profile updated successfully',
         user: {
-          name: req.college.adminName,
-          email: req.college.adminEmail,
-          mobile: req.college.adminMobile || '',
-          collegeName: req.college.collegeName
+          name: collegeDoc.adminName,
+          email: collegeDoc.adminEmail,
+          mobile: collegeDoc.adminMobile || '',
+          collegeName: collegeDoc.collegeName
         },
-        collegeDetails: buildSafeCollegeDetails(req.college)
+        collegeDetails: buildSafeCollegeDetails(collegeDoc)
       });
     }
 
@@ -529,7 +542,7 @@ exports.getMe = async (req, res) => {
         const candidateNames = [req.employee.role];
         if (req.employee.role.toLowerCase() === 'hostel warden') candidateNames.push('Hostel');
         else if (req.employee.role.toLowerCase() === 'hostel') candidateNames.push('Hostel Warden');
-        const roleDoc = await Role.findOne({ name: { $in: candidateNames }, collegeId: req.employee.collegeId });
+        const roleDoc = await Role.findOne({ name: { $in: candidateNames }, collegeId: req.employee.collegeId }).select('permissions').lean();
         if (roleDoc && roleDoc.permissions) {
           permissions = roleDoc.permissions;
         }
@@ -551,7 +564,7 @@ exports.getMe = async (req, res) => {
         department: req.teacher.department,
         collegeName
       };
-      const roleDoc = await Role.findOne({ name: { $in: ['Teacher Role', 'Teacher'] }, collegeId: req.teacher.collegeId });
+      const roleDoc = await Role.findOne({ name: { $in: ['Teacher Role', 'Teacher'] }, collegeId: req.teacher.collegeId }).select('permissions').lean();
       if (roleDoc && roleDoc.permissions) {
         permissions = roleDoc.permissions;
       }
@@ -571,8 +584,9 @@ exports.getMe = async (req, res) => {
       };
     }
 
+    const isLite = req.query.lite === '1' || req.query.lite === 'true';
     const collegeDetails = buildSafeCollegeDetails(req.college);
-    const overview = req.college
+    const overview = req.college && !isLite
       ? await getCollegeOverviewForProfile(req.college._id)
       : { collegeStats: null, collegeAcademics: null };
 

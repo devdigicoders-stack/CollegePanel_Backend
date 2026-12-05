@@ -15,4 +15,6 @@ const sectionSchema = new mongoose.Schema({
   status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' }
 }, { timestamps: true });
 
+sectionSchema.index({ collegeId: 1, courseName: 1, name: 1 });
+
 module.exports = mongoose.model('Section', sectionSchema);

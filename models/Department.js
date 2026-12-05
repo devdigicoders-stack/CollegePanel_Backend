@@ -7,5 +7,6 @@ const departmentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 departmentSchema.index({ name: 1, collegeId: 1 }, { unique: true });
+departmentSchema.index({ collegeId: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Department', departmentSchema);

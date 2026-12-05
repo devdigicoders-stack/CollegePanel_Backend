@@ -25,5 +25,9 @@ const libraryTransactionSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 libraryTransactionSchema.index({ transactionId: 1, collegeId: 1 }, { unique: true, sparse: true });
+libraryTransactionSchema.index({ collegeId: 1, status: 1, dueDate: 1 });
+libraryTransactionSchema.index({ collegeId: 1, issueDate: -1 });
+libraryTransactionSchema.index({ collegeId: 1, studentId: 1, status: 1 });
+libraryTransactionSchema.index({ collegeId: 1, bookId: 1, status: 1 });
 
 module.exports = mongoose.model('LibraryTransaction', libraryTransactionSchema);

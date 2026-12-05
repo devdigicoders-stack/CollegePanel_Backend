@@ -14,4 +14,8 @@ const schema = new mongoose.Schema({
   status: { type: String, enum: ['Pending', 'Approved', 'Rejected'], default: 'Pending' },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
+
+schema.index({ collegeId: 1, status: 1, createdAt: -1 });
+schema.index({ collegeId: 1, studentId: 1, createdAt: -1 });
+
 module.exports = mongoose.models.HostelLeaveOuting || mongoose.model('HostelLeaveOuting', schema);

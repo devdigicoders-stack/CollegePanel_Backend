@@ -21,14 +21,15 @@ exports.getRooms = async (req, res) => {
       .sort({ allotmentDate: -1 })
       .limit(5);
 
-    // Calculate block-wise occupancy
+    // Calculate block/room-wise occupancy
     const blockData = {};
     rooms.forEach(room => {
-      if (!blockData[room.blockName]) {
-        blockData[room.blockName] = { occupied: 0, available: 0 };
+      const label = room.blockName?.trim() || `Room ${room.roomNumber}`;
+      if (!blockData[label]) {
+        blockData[label] = { occupied: 0, available: 0 };
       }
-      blockData[room.blockName].occupied += room.occupancy;
-      blockData[room.blockName].available += (room.capacity - room.occupancy);
+      blockData[label].occupied += room.occupancy;
+      blockData[label].available += (room.capacity - room.occupancy);
     });
 
     res.status(200).json({ rooms, allocations, blockData });
@@ -40,14 +41,27 @@ exports.getRooms = async (req, res) => {
 // Add a room
 exports.addRoom = async (req, res) => {
   try {
-    const { blockName, roomNumber, capacity, type } = req.body;
-    const duplicate = await HostelRoom.findOne({ blockName, roomNumber, collegeId: req.college._id });
+    const { blockName = '', roomNumber, capacity, type } = req.body;
+    const cleanBlock = String(blockName || '').trim();
+    const cleanRoomNumber = String(roomNumber || '').trim();
+    if (!cleanRoomNumber) {
+      return res.status(400).json({ message: 'Room number is required.' });
+    }
+    const dupFilter = cleanBlock
+      ? { blockName: cleanBlock, roomNumber: cleanRoomNumber, collegeId: req.college._id }
+      : { roomNumber: cleanRoomNumber, collegeId: req.college._id };
+    const duplicate = await HostelRoom.findOne(dupFilter);
     if (duplicate) {
-      return res.status(400).json({ message: `Room ${blockName} - ${roomNumber} already exists.` });
+      return res.status(400).json({
+        message: `Room ${cleanBlock ? `${cleanBlock} - ` : ''}${cleanRoomNumber} already exists.`
+      });
     }
     
     const newRoom = new HostelRoom({
-      blockName, roomNumber, capacity, type,
+      blockName: cleanBlock,
+      roomNumber: cleanRoomNumber,
+      capacity,
+      type,
       collegeId: req.college._id
     });
     
@@ -182,22 +196,26 @@ exports.vacateAllocation = async (req, res) => {
 exports.getDashboardStats = async (req, res) => {
   try {
     const collegeId = req.college._id;
-    const rooms = await HostelRoom.find({ collegeId });
-    let totalCapacity = 0;
-    let totalOccupied = 0;
-    rooms.forEach(r => {
-      totalCapacity += r.capacity;
-      totalOccupied += r.occupancy;
-    });
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
 
-    const activeLeaves = await HostelLeaveOuting.countDocuments({ collegeId, status: 'Approved', toDate: { $gte: new Date() } });
-    const pendingLeaves = await HostelLeaveOuting.countDocuments({ collegeId, status: 'Pending' });
-    const todayComplaints = await Complaint.countDocuments({ collegeId, category: 'Hostel', createdAt: { $gte: new Date(new Date().setHours(0,0,0,0)) } });
-    
-    // Recent logs
-    const checkInOutLogs = await HostelCheckInOut.find({ collegeId })
-      .populate('studentId', 'studentName studentId')
-      .sort({ dateTime: -1 }).limit(5);
+    const [roomStats, activeLeaves, pendingLeaves, todayComplaints, checkInOutLogs] = await Promise.all([
+      HostelRoom.aggregate([
+        { $match: { collegeId } },
+        { $group: { _id: null, totalCapacity: { $sum: '$capacity' }, totalOccupied: { $sum: '$occupancy' } } }
+      ]),
+      HostelLeaveOuting.countDocuments({ collegeId, status: 'Approved', toDate: { $gte: new Date() } }),
+      HostelLeaveOuting.countDocuments({ collegeId, status: 'Pending' }),
+      Complaint.countDocuments({ collegeId, category: 'Hostel', createdAt: { $gte: todayStart } }),
+      HostelCheckInOut.find({ collegeId })
+        .populate('studentId', 'studentName studentId')
+        .sort({ dateTime: -1 })
+        .limit(5)
+        .lean()
+    ]);
+
+    const totalCapacity = roomStats[0]?.totalCapacity || 0;
+    const totalOccupied = roomStats[0]?.totalOccupied || 0;
 
     res.status(200).json({
       stats: {
@@ -263,7 +281,10 @@ exports.getAttendance = async (req, res) => {
       nextD.setDate(d.getDate() + 1);
       query.date = { $gte: d, $lt: nextD };
     }
-    const attendance = await HostelAttendance.find(query).populate('studentId', 'studentName studentId').populate('roomId', 'blockName roomNumber');
+    const attendance = await HostelAttendance.find(query)
+      .populate('studentId', 'studentName studentId')
+      .populate('roomId', 'blockName roomNumber')
+      .lean();
     res.status(200).json(attendance);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching attendance', error: error.message });
@@ -273,11 +294,17 @@ exports.getAttendance = async (req, res) => {
 exports.markAttendance = async (req, res) => {
   try {
     const { date, records } = req.body;
-    for (const rec of records) {
-      await HostelAttendance.findOneAndUpdate(
-        { date: new Date(date), studentId: rec.studentId, collegeId: req.college._id },
-        { status: rec.status, roomId: rec.roomId, remarks: rec.remarks },
-        { upsert: true, returnDocument: 'after' }
+    const attDate = new Date(date);
+    if (Array.isArray(records) && records.length > 0) {
+      await HostelAttendance.bulkWrite(
+        records.map((rec) => ({
+          updateOne: {
+            filter: { date: attDate, studentId: rec.studentId, collegeId: req.college._id },
+            update: { $set: { status: rec.status, roomId: rec.roomId, remarks: rec.remarks } },
+            upsert: true
+          }
+        })),
+        { ordered: false }
       );
     }
     res.status(200).json({ message: 'Attendance marked successfully' });

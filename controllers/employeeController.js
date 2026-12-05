@@ -44,15 +44,16 @@ exports.getEmployees = async (req, res) => {
     const sortObj = {};
     sortObj[sortBy] = order === 'desc' ? -1 : 1;
 
-    // Fetch data
-    const employees = await Employee.find(query)
-      .sort(sortObj)
-      .skip(skip)
-      .limit(parseInt(limit))
-      .select('-__v');
-
-    // Get total count for pagination
-    const total = await Employee.countDocuments(query);
+    // Fetch data and total count in parallel
+    const [employees, total] = await Promise.all([
+      Employee.find(query)
+        .sort(sortObj)
+        .skip(skip)
+        .limit(parseInt(limit))
+        .select('-fcmTokens -__v')
+        .lean(),
+      Employee.countDocuments(query)
+    ]);
 
     res.status(200).json({
       message: 'Employees fetched successfully',
@@ -78,7 +79,7 @@ exports.getEmployeeById = async (req, res) => {
     const collegeId = req.college._id;
     const employeeId = req.params.id;
 
-    const employee = await Employee.findOne({ _id: employeeId, collegeId }).select('-__v');
+    const employee = await Employee.findOne({ _id: employeeId, collegeId }).select('-fcmTokens -__v').lean();
 
     if (!employee) {
       return res.status(404).json({ message: 'Employee not found' });

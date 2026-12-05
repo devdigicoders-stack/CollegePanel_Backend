@@ -40,13 +40,15 @@ exports.getStudents = async (req, res) => {
     const sortObj = {};
     sortObj[sortBy] = order === 'desc' ? -1 : 1;
 
-    const students = await Student.find(query)
-      .sort(sortObj)
-      .skip(skip)
-      .limit(parseInt(limit))
-      .select('-__v');
-
-    const total = await Student.countDocuments(query);
+    const [students, total] = await Promise.all([
+      Student.find(query)
+        .sort(sortObj)
+        .skip(skip)
+        .limit(parseInt(limit))
+        .select('-fcmTokens -__v')
+        .lean(),
+      Student.countDocuments(query)
+    ]);
 
     res.json({
       message: 'Students fetched successfully',
@@ -63,7 +65,7 @@ exports.getStudents = async (req, res) => {
 
 exports.getStudentById = async (req, res) => {
   try {
-    const student = await Student.findOne({ _id: req.params.id, ...collegeFilter(req) }).select('-__v');
+    const student = await Student.findOne({ _id: req.params.id, ...collegeFilter(req) }).select('-fcmTokens -__v').lean();
     if (!student) {
       return res.status(404).json({ message: 'Student not found' });
     }
@@ -114,8 +116,9 @@ exports.getStudentFilters = async (req, res) => {
     const Admission = require('../models/Admission');
     const Department = require('../models/Department');
     const Course = require('../models/Course');
+    const Session = require('../models/Session');
 
-    const [branchesS, yearsS, sessionsS, coursesS, branchesA, yearsA, sessionsA, coursesA, masterDepts, masterBranches] = await Promise.all([
+    const [branchesS, yearsS, sessionsS, coursesS, branchesA, yearsA, sessionsA, coursesA, masterDepts, masterBranches, masterSessions, activeMasterSessions] = await Promise.all([
       Student.distinct('branch', match),
       Student.distinct('year', match),
       Student.distinct('session', match),
@@ -125,31 +128,38 @@ exports.getStudentFilters = async (req, res) => {
       Admission.distinct('session', match),
       Admission.distinct('course', match),
       Department.distinct('name', match),
-      Course.find({ ...match, status: 'Active' }).distinct('name')
+      Course.find({ ...match, status: 'Active' }).distinct('name'),
+      Session.distinct('name', match),
+      Session.find({ ...match, status: { $in: ['Active', 'Upcoming'] } }).distinct('name')
     ]);
     
     const allBranches = [...new Set([...branchesS, ...branchesA, ...masterBranches].map(b => b && typeof b === 'string' ? b.trim() : b).filter(Boolean))];
     const allYears = [...new Set([...yearsS, ...yearsA].map(y => y && typeof y === 'string' ? y.trim() : y).filter(Boolean))];
-    const sessions = [...new Set([...sessionsS, ...sessionsA].map(s => s && typeof s === 'string' ? s.trim() : s).filter(Boolean))];
+    const dbAndRecordSessions = [...new Set([...masterSessions, ...sessionsS, ...sessionsA].map(s => s && typeof s === 'string' ? s.trim() : s).filter(Boolean))];
+    const activeSessionsRaw = [...new Set(activeMasterSessions.map(s => s && typeof s === 'string' ? s.trim() : s).filter(Boolean))];
     const allCourses = [...new Set([...coursesS, ...coursesA, ...masterDepts].map(c => c && typeof c === 'string' ? c.trim() : c).filter(Boolean))];
     
-    // Generate dynamic sessions for the last 4 years and next 2 years
-    const currentYear = new Date().getFullYear();
-    const dynamicSessions = [];
-    for (let i = currentYear - 4; i <= currentYear + 2; i++) {
-      dynamicSessions.push(`${i}-${(i + 1).toString().slice(-2)}`);
+    let fallbackSessions = [];
+    if (dbAndRecordSessions.length === 0 || (masterSessions.length === 0 && activeSessionsRaw.length === 0)) {
+      const currentYear = new Date().getFullYear();
+      for (let i = currentYear - 2; i <= currentYear + 2; i++) {
+        fallbackSessions.push(`${i}-${(i + 1).toString().slice(-2)}`);
+      }
     }
 
     // Filter out empty strings/nulls and sort
     const cleanAndSort = (arr) => arr.filter(Boolean).sort();
     
-    // Merge DB sessions and dynamic sessions
-    const allSessions = [...new Set([...dynamicSessions, ...sessions])];
+    const allSessions = dbAndRecordSessions.length > 0 ? dbAndRecordSessions : fallbackSessions;
+    const activeSessions = masterSessions.length > 0
+      ? activeSessionsRaw
+      : (dbAndRecordSessions.length > 0 ? dbAndRecordSessions : fallbackSessions);
     
     res.json({
       branches: cleanAndSort(allBranches),
       years: cleanAndSort(allYears),
       sessions: cleanAndSort(allSessions),
+      activeSessions: cleanAndSort(activeSessions),
       courses: cleanAndSort(allCourses)
     });
   } catch (error) {

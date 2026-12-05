@@ -13,4 +13,6 @@ const studyMaterialSchema = new mongoose.Schema({
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
 
+studyMaterialSchema.index({ collegeId: 1, createdAt: -1 });
+
 module.exports = mongoose.model('StudyMaterial', studyMaterialSchema);

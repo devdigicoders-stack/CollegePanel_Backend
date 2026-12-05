@@ -61,4 +61,8 @@ const subjectAllocationSchema = new mongoose.Schema({
 // Prevent duplicate allocation of the same subject in the same semester & course to any teacher
 // Optional: a teacher can teach multiple subjects, but a subject in a specific course/semester is usually taught by one teacher (per section, but we don't have section here, so let's just keep it simple without unique constraint for now)
 
+subjectAllocationSchema.index({ collegeId: 1, status: 1, teacher: 1, semester: 1 });
+subjectAllocationSchema.index({ collegeId: 1, status: 1, department: 1 });
+subjectAllocationSchema.index({ collegeId: 1, createdAt: -1 });
+
 module.exports = mongoose.model('SubjectAllocation', subjectAllocationSchema);

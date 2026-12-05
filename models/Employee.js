@@ -77,5 +77,9 @@ employeeSchema.pre('save', async function() {
 
 employeeSchema.index({ empId: 1, collegeId: 1 }, { unique: true, sparse: true });
 employeeSchema.index({ username: 1, collegeId: 1 }, { unique: true, sparse: true });
+employeeSchema.index({ collegeId: 1, createdAt: -1 });
+employeeSchema.index({ collegeId: 1, status: 1, department: 1 });
+employeeSchema.index({ username: 1 });
+employeeSchema.index({ email: 1 });
 
 module.exports = mongoose.model('Employee', employeeSchema);

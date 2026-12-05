@@ -12,6 +12,8 @@ const Course = require('../models/Course');
 const Semester = require('../models/Semester');
 const Subject = require('../models/Subject');
 const Designation = require('../models/Designation');
+const Session = require('../models/Session');
+const { invalidatePublicFormOptionsCache } = require('./admissionController');
 
 const MASTER_FILTER = {
   $or: [{ collegeId: { $exists: false } }, { collegeId: null }]
@@ -47,6 +49,12 @@ const ACADEMIC_MODEL_CONFIG = [
     Model: Designation,
     getMatchKey: (doc) => String(doc.name || '').trim().toLowerCase(),
     buildFindQuery: (m, collegeId) => ({ name: m.name, collegeId })
+  },
+  {
+    key: 'sessions',
+    Model: Session,
+    getMatchKey: (doc) => String(doc.name || '').trim().toLowerCase(),
+    buildFindQuery: (m, collegeId) => ({ name: m.name, collegeId })
   }
 ];
 
@@ -57,14 +65,16 @@ const getCollegeAcademicsData = async (collegeId) => {
     departments: [],
     semesters: [],
     subjects: [],
-    designations: []
+    designations: [],
+    sessions: []
   };
   const assignedAcademics = {
     courses: [],
     departments: [],
     semesters: [],
     subjects: [],
-    designations: []
+    designations: [],
+    sessions: []
   };
 
   await Promise.all(
@@ -160,6 +170,7 @@ const syncMasterAcademics = async (collegeId, academicsData, { removeUnselected 
         }
       }
     }
+    invalidatePublicFormOptionsCache(collegeId);
   } catch (error) {
     console.error('Error syncing academics:', error);
   }
@@ -283,17 +294,25 @@ exports.createCollege = async (req, res) => {
 // @access  Private/SuperAdmin
 exports.getAllColleges = async (req, res) => {
   try {
-    const colleges = await College.find({}).sort({ createdAt: -1 }).lean();
-    
-    // Fetch dynamic student counts for each college
-    const collegesWithCounts = await Promise.all(colleges.map(async (college) => {
-      const studentsCount = await Student.countDocuments({ collegeId: college._id });
-      return {
-        ...college,
-        studentsCount
-      };
+    const [colleges, studentCountAgg] = await Promise.all([
+      College.find({})
+        .select('-password -teacherApplications -upgradeRequests -fcmTokens')
+        .sort({ createdAt: -1 })
+        .lean(),
+      Student.aggregate([
+        { $group: { _id: '$collegeId', count: { $sum: 1 } } }
+      ])
+    ]);
+
+    const countMap = new Map(
+      studentCountAgg.map((item) => [String(item._id), item.count])
+    );
+
+    const collegesWithCounts = colleges.map((college) => ({
+      ...college,
+      studentsCount: countMap.get(String(college._id)) || 0
     }));
-    
+
     res.json(collegesWithCounts);
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -506,6 +525,7 @@ exports.getCollegeCategoryDetails = async (req, res) => {
       'semesters': Semester,
       'subjects': Subject,
       'designations': Designation,
+      'sessions': Session,
       'employees': Employee,
       'students': Student,
       'admissions': Admission,
@@ -534,9 +554,6 @@ exports.getCollegeCategoryDetails = async (req, res) => {
           ];
         }
         
-        const students = await Student.find(query).sort({ createdAt: -1 });
-        
-        // Also fetch admissions (unapproved) with matching filters to show in Superadmin Students tab
         const admissionQuery = { 
           collegeId: id,
           registrationStatus: { $ne: 'Registered' },
@@ -558,7 +575,10 @@ exports.getCollegeCategoryDetails = async (req, res) => {
           ];
         }
 
-        const admissions = await Admission.find(admissionQuery).sort({ createdAt: -1 });
+        const [students, admissions] = await Promise.all([
+          Student.find(query).select('-fcmTokens -__v').sort({ createdAt: -1 }).lean(),
+          Admission.find(admissionQuery).select('-fcmTokens -__v').sort({ createdAt: -1 }).lean()
+        ]);
         const mappedAdmissions = admissions.map(adm => ({
           _id: adm._id,
           studentId: adm.appNo || 'APP-XXX',
@@ -587,12 +607,11 @@ exports.getCollegeCategoryDetails = async (req, res) => {
           isAdmission: true
         }));
         
-        // If searching, we should ideally filter mappedAdmissions as well, but for simplicity we'll just merge
         const combinedData = [...students, ...mappedAdmissions];
         return res.json(combinedData);
       }
 
-      const data = await directModelMap[cat].find(query).sort({ createdAt: -1 });
+      const data = await directModelMap[cat].find(query).select('-fcmTokens -__v').sort({ createdAt: -1 }).lean();
       return res.json(data);
     }
 
@@ -601,7 +620,7 @@ exports.getCollegeCategoryDetails = async (req, res) => {
 
     switch (cat) {
       case 'hostel':
-        const rooms = await HostelRoom.find({ collegeId: id }).sort({ createdAt: -1 });
+        const rooms = await HostelRoom.find({ collegeId: id }).select('blockName capacity').sort({ createdAt: -1 }).lean();
         mappedData = rooms.map(r => ({
           _id: r._id,
           blockName: r.blockName,
@@ -611,7 +630,7 @@ exports.getCollegeCategoryDetails = async (req, res) => {
         break;
 
       case 'library':
-        const books = await LibraryBook.find({ collegeId: id }).sort({ createdAt: -1 });
+        const books = await LibraryBook.find({ collegeId: id }).select('title author availableCopies').sort({ createdAt: -1 }).lean();
         mappedData = books.map(b => ({
           _id: b._id,
           bookName: b.title,
@@ -621,7 +640,7 @@ exports.getCollegeCategoryDetails = async (req, res) => {
         break;
 
       case 'activity':
-        const notices = await Notice.find({ collegeId: id }).sort({ createdAt: -1 });
+        const notices = await Notice.find({ collegeId: id }).select('title dateOfPublishing details').sort({ createdAt: -1 }).lean();
         mappedData = notices.map(n => ({
           _id: n._id,
           activityName: n.title,
@@ -652,7 +671,7 @@ exports.getCollegeCategoryFilters = async (req, res) => {
       const Student = require('../models/Student');
       const Admission = require('../models/Admission');
 
-      const [branchesS, yearsS, sessionsS, coursesS, branchesA, yearsA, sessionsA, coursesA] = await Promise.all([
+      const [branchesS, yearsS, sessionsS, coursesS, branchesA, yearsA, sessionsA, coursesA, masterSessions] = await Promise.all([
         Student.distinct('branch', match),
         Student.distinct('year', match),
         Student.distinct('session', match),
@@ -660,22 +679,26 @@ exports.getCollegeCategoryFilters = async (req, res) => {
         Admission.distinct('branch', match),
         Admission.distinct('year', match),
         Admission.distinct('session', match),
-        Admission.distinct('course', match)
+        Admission.distinct('course', match),
+        Session.distinct('name', match)
       ]);
       
       const cleanAndSort = (arr) => arr.filter(Boolean).sort();
       
       const allBranches = [...new Set([...branchesS, ...branchesA].map(b => b && typeof b === 'string' ? b.trim() : b).filter(Boolean))];
       const allYears = [...new Set([...yearsS, ...yearsA].map(y => y && typeof y === 'string' ? y.trim() : y).filter(Boolean))];
-      const allSessionsRaw = [...new Set([...sessionsS, ...sessionsA].map(s => s && typeof s === 'string' ? s.trim() : s).filter(Boolean))];
+      const allSessionsRaw = [...new Set([...masterSessions, ...sessionsS, ...sessionsA].map(s => s && typeof s === 'string' ? s.trim() : s).filter(Boolean))];
       const allCourses = [...new Set([...coursesS, ...coursesA].map(c => c && typeof c === 'string' ? c.trim() : c).filter(Boolean))];
 
-      const currentYear = new Date().getFullYear();
-      const dynamicSessions = [];
-      for (let i = currentYear - 4; i <= currentYear + 2; i++) {
-        dynamicSessions.push(`${i}-${(i + 1).toString().slice(-2)}`);
+      let allSessions = allSessionsRaw;
+      if (allSessions.length === 0) {
+        const currentYear = new Date().getFullYear();
+        const dynamicSessions = [];
+        for (let i = currentYear - 2; i <= currentYear + 2; i++) {
+          dynamicSessions.push(`${i}-${(i + 1).toString().slice(-2)}`);
+        }
+        allSessions = dynamicSessions;
       }
-      const allSessions = [...new Set([...dynamicSessions, ...allSessionsRaw])];
       
       return res.json({
         branches: cleanAndSort(allBranches),

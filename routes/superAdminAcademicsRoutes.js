@@ -46,4 +46,12 @@ router.route('/designations/:id')
   .put(controller.updateDesignation)
   .delete(controller.deleteDesignation);
 
+// SESSIONS
+router.route('/sessions')
+  .get(controller.getSessions)
+  .post(controller.createSession);
+router.route('/sessions/:id')
+  .put(controller.updateSession)
+  .delete(controller.deleteSession);
+
 module.exports = router;

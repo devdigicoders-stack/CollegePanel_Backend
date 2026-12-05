@@ -63,4 +63,14 @@ router.route('/allocations/:id')
   .put(collegeProtect, academicsController.updateAllocation)
   .delete(collegeProtect, academicsController.deleteAllocation);
 
+// ============ SESSIONS ============
+router.route('/sessions')
+  .get(collegeProtect, academicsController.getSessions)
+  .post(collegeProtect, academicsController.createSession);
+
+router.route('/sessions/:id')
+  .get(collegeProtect, academicsController.getSessionById)
+  .put(collegeProtect, academicsController.updateSession)
+  .delete(collegeProtect, academicsController.deleteSession);
+
 module.exports = router;

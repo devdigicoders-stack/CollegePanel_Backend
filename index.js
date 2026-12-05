@@ -1,10 +1,14 @@
 require('dotenv').config();
 const express = require('express');
+const compression = require('compression');
 const cors = require('cors');
 const path = require('path');
 const connectDB = require('./config/db');
 
 const app = express();
+
+// Enable gzip/deflate compression for all API responses and static assets
+app.use(compression({ threshold: 512 }));
 
 // Connect to Database
 connectDB();
@@ -49,8 +53,11 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static files (like profile images)
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Serve static files (like profile images) with browser caching
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
+  maxAge: '7d',
+  etag: true
+}));
 
 // Routes
 const indexRoutes = require('./routes/index');
@@ -119,8 +126,9 @@ app.use('/api/study-materials', studyMaterialRoutes);
 app.use((err, req, res, next) => {
   console.error(err.stack);
   if (err.name === 'MulterError') {
+    const maxSizeMB = req.uploadMaxSizeMB || 10;
     const message = err.code === 'LIMIT_FILE_SIZE'
-      ? 'Uploaded file is too large. Maximum allowed size is 10MB.'
+      ? `Uploaded file is too large. Maximum allowed size is ${maxSizeMB}MB.`
       : err.message;
     return res.status(400).json({ message, error: err.message });
   }
@@ -146,39 +154,35 @@ const io = new Server(server, {
   }
 });
 
-// Store connected users: userId -> socketId
+// Store connected users: userId -> socketId, plus O(1) reverse map socketId -> userId
 const connectedUsers = new Map();
+const socketToUser = new Map();
 
 io.on('connection', (socket) => {
-  console.log('New client connected:', socket.id);
-
   socket.on('register', (userId) => {
     if (userId) {
       const uIdStr = String(userId);
       connectedUsers.set(uIdStr, socket.id);
+      socketToUser.set(socket.id, uIdStr);
       socket.join(`user_${uIdStr}`);
       socket.join(`student_${uIdStr}`);
-      console.log(`User registered: ${uIdStr} with socket ${socket.id} in rooms user_${uIdStr}, student_${uIdStr}`);
     }
   });
 
   socket.on('join_college', (collegeId) => {
     if (collegeId) {
       socket.join(`college_${collegeId}`);
-      console.log(`Socket ${socket.id} joined room college_${collegeId}`);
     }
   });
 
   socket.on('disconnect', () => {
-    // Remove user from map on disconnect
-    for (const [userId, socketId] of connectedUsers.entries()) {
-      if (socketId === socket.id) {
+    const userId = socketToUser.get(socket.id);
+    if (userId) {
+      socketToUser.delete(socket.id);
+      if (connectedUsers.get(userId) === socket.id) {
         connectedUsers.delete(userId);
-        console.log(`User unregistered: ${userId}`);
-        break;
       }
     }
-    console.log('Client disconnected:', socket.id);
   });
 });
 

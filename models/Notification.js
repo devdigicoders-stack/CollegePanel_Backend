@@ -12,5 +12,6 @@ const notificationSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 notificationSchema.index({ notificationId: 1, collegeId: 1 }, { unique: true });
+notificationSchema.index({ collegeId: 1, status: 1, type: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Notification', notificationSchema);

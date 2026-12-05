@@ -3,6 +3,7 @@ const Department = require('../models/Department');
 const Semester = require('../models/Semester');
 const Subject = require('../models/Subject');
 const Designation = require('../models/Designation');
+const Session = require('../models/Session');
 
 // Helper function to fetch master academics (collegeId is null or missing)
 const getMasterQuery = () => ({
@@ -20,6 +21,8 @@ const sanitizePayload = (body) => {
   delete payload.updatedAt;
   delete payload.collegeId;
   delete payload.masterId;
+  if (payload.startDate === '') delete payload.startDate;
+  if (payload.endDate === '') delete payload.endDate;
   return payload;
 };
 
@@ -33,7 +36,7 @@ const formatErrorMessage = (error, fallback) => {
 // ================= COURSES (BRANCHES) =================
 exports.getCourses = async (req, res) => {
   try {
-    const courses = await Course.find(getMasterQuery()).sort({ createdAt: -1 });
+    const courses = await Course.find(getMasterQuery()).sort({ createdAt: -1 }).lean();
     res.status(200).json(courses);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching master courses', error: error.message });
@@ -77,7 +80,7 @@ exports.deleteCourse = async (req, res) => {
 // ================= DEPARTMENTS (COURSES) =================
 exports.getDepartments = async (req, res) => {
   try {
-    const departments = await Department.find(getMasterQuery()).sort({ createdAt: -1 });
+    const departments = await Department.find(getMasterQuery()).sort({ createdAt: -1 }).lean();
     res.status(200).json(departments);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching master departments', error: error.message });
@@ -121,7 +124,7 @@ exports.deleteDepartment = async (req, res) => {
 // ================= SEMESTERS =================
 exports.getSemesters = async (req, res) => {
   try {
-    const semesters = await Semester.find(getMasterQuery()).sort({ semesterNumber: 1 });
+    const semesters = await Semester.find(getMasterQuery()).sort({ semesterNumber: 1 }).lean();
     res.status(200).json(semesters);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching master semesters', error: error.message });
@@ -184,7 +187,7 @@ exports.deleteSemester = async (req, res) => {
 // ================= SUBJECTS =================
 exports.getSubjects = async (req, res) => {
   try {
-    const subjects = await Subject.find(getMasterQuery()).sort({ createdAt: -1 });
+    const subjects = await Subject.find(getMasterQuery()).sort({ createdAt: -1 }).lean();
     res.status(200).json(subjects);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching master subjects', error: error.message });
@@ -228,7 +231,7 @@ exports.deleteSubject = async (req, res) => {
 // ================= DESIGNATIONS =================
 exports.getDesignations = async (req, res) => {
   try {
-    const designations = await Designation.find(getMasterQuery()).sort({ createdAt: -1 });
+    const designations = await Designation.find(getMasterQuery()).sort({ createdAt: -1 }).lean();
     res.status(200).json(designations);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching master designations', error: error.message });
@@ -266,5 +269,82 @@ exports.deleteDesignation = async (req, res) => {
     res.status(200).json({ message: 'Master designation deleted' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting master designation', error: error.message });
+  }
+};
+
+// ================= SESSIONS =================
+exports.getSessions = async (req, res) => {
+  try {
+    const sessions = await Session.find(getMasterQuery()).sort({ name: -1, createdAt: -1 }).lean();
+    res.status(200).json(sessions);
+  } catch (error) {
+    res.status(500).json({ message: 'Error fetching master sessions', error: error.message });
+  }
+};
+
+exports.createSession = async (req, res) => {
+  try {
+    const payload = sanitizePayload(req.body);
+    if (!payload.name || !String(payload.name).trim()) {
+      return res.status(400).json({ message: 'Session name is required' });
+    }
+    payload.name = String(payload.name).trim();
+    const existing = await Session.findOne({
+      name: payload.name,
+      ...getMasterQuery()
+    });
+    if (existing) {
+      return res.status(400).json({ message: `Session "${payload.name}" already exists in Master Data.` });
+    }
+    const session = new Session(payload);
+    await session.save();
+    res.status(201).json(session);
+  } catch (error) {
+    res.status(400).json({ message: formatErrorMessage(error, 'Error creating master session'), error: error.message });
+  }
+};
+
+exports.updateSession = async (req, res) => {
+  try {
+    const payload = sanitizePayload(req.body);
+    if (payload.name !== undefined) {
+      payload.name = String(payload.name).trim();
+      if (!payload.name) {
+        return res.status(400).json({ message: 'Session name cannot be empty' });
+      }
+      const duplicate = await Session.findOne({
+        _id: { $ne: req.params.id },
+        name: payload.name,
+        ...getMasterQuery()
+      });
+      if (duplicate) {
+        return res.status(400).json({ message: `Session "${payload.name}" already exists in Master Data.` });
+      }
+    }
+    const updateDoc = { $set: payload };
+    if (req.body.startDate === '' || req.body.endDate === '') {
+      updateDoc.$unset = {};
+      if (req.body.startDate === '') updateDoc.$unset.startDate = 1;
+      if (req.body.endDate === '') updateDoc.$unset.endDate = 1;
+    }
+    const session = await Session.findOneAndUpdate(
+      { _id: req.params.id, ...getMasterQuery() },
+      updateDoc,
+      { new: true, runValidators: true }
+    );
+    if (!session) return res.status(404).json({ message: 'Master session not found' });
+    res.status(200).json(session);
+  } catch (error) {
+    res.status(400).json({ message: formatErrorMessage(error, 'Error updating master session'), error: error.message });
+  }
+};
+
+exports.deleteSession = async (req, res) => {
+  try {
+    const session = await Session.findOneAndDelete({ _id: req.params.id, ...getMasterQuery() });
+    if (!session) return res.status(404).json({ message: 'Master session not found' });
+    res.status(200).json({ message: 'Master session deleted' });
+  } catch (error) {
+    res.status(500).json({ message: 'Error deleting master session', error: error.message });
   }
 };

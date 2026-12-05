@@ -7,8 +7,18 @@ const LiveNotification = require('../models/LiveNotification');
 const StudyMaterial = require('../models/StudyMaterial');
 const Assignment = require('../models/Assignment');
 const Complaint = require('../models/Complaint');
+const Session = require('../models/Session');
 
 const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const parseCsvValues = (val = '') =>
+  String(val || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+const isTeacherHod = (teacher) =>
+  parseCsvValues(teacher?.designation).some((d) => d.toLowerCase() === 'hod');
 
 // Helper to get teacher ID
 const getTeacherId = (req) => {
@@ -16,12 +26,88 @@ const getTeacherId = (req) => {
 };
 
 const getYearFromSemester = (sem) => {
-  const s = Number(sem);
+  const s = Number(String(sem || '').replace(/[^0-9]/g, ''));
   if (s === 1 || s === 2) return '1st Year';
   if (s === 3 || s === 4) return '2nd Year';
   if (s === 5 || s === 6) return '3rd Year';
   if (s === 7 || s === 8) return '4th Year';
   return '';
+};
+
+const buildTeacherClassQuery = (teacherId, teacher, collegeId) => {
+  const query = { collegeId, status: 'Active' };
+  if (isTeacherHod(teacher) && teacher?.department) {
+    const deptRegexes = parseCsvValues(teacher.department).map(
+      (d) => new RegExp(`^${escapeRegex(d)}$`, 'i')
+    );
+    if (deptRegexes.length > 0) {
+      query.$or = [
+        { teacher: teacherId },
+        { department: { $in: deptRegexes } }
+      ];
+      return query;
+    }
+  }
+  query.teacher = teacherId;
+  return query;
+};
+
+const buildTeacherNoticeQuery = (teacherId, teacher, collegeId, employee) => {
+  if (isTeacherHod(teacher)) {
+    return { collegeId, status: 'Published' };
+  }
+  const deptValues = parseCsvValues(teacher?.department || employee?.department || '');
+  const orFilters = [
+    { postedById: teacherId },
+    { status: 'Published', targetAudience: { $in: ['All Staff', 'All'] } }
+  ];
+  if (deptValues.length > 0) {
+    const deptRegexes = deptValues.map((d) => new RegExp(`^${escapeRegex(d)}$`, 'i'));
+    orFilters.push({
+      status: 'Published',
+      targetAudience: 'Specific Department',
+      department: { $in: deptRegexes }
+    });
+  }
+  return { collegeId, status: 'Published', $or: orFilters };
+};
+
+const buildStudentFilterForAllocation = (allocation) => {
+  if (!allocation?.courseName) return null;
+  const semNum = String(allocation.semester ?? '').replace(/[^0-9]/g, '');
+  const yearMatch = getYearFromSemester(semNum || allocation.semester);
+  const semOrYearClauses = [];
+
+  if (semNum) {
+    const semVariants = [
+      allocation.semester,
+      Number(semNum),
+      semNum,
+      `Sem ${semNum}`,
+      `Semester ${semNum}`
+    ].filter((v) => v !== undefined && v !== null && v !== '');
+    semOrYearClauses.push({ semester: { $in: semVariants } });
+  }
+  if (yearMatch) {
+    semOrYearClauses.push({ year: yearMatch });
+  }
+
+  const andClauses = [
+    { branch: new RegExp(`^${escapeRegex(allocation.courseName)}$`, 'i') }
+  ];
+  if (allocation.department) {
+    andClauses.push({
+      $or: [
+        { course: new RegExp(`^${escapeRegex(allocation.department)}$`, 'i') },
+        { course: { $in: [null, ''] } }
+      ]
+    });
+  }
+  if (semOrYearClauses.length > 0) {
+    andClauses.push({ $or: semOrYearClauses });
+  }
+
+  return andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
 };
 
 exports.getDashboardStats = async (req, res) => {
@@ -32,50 +118,27 @@ exports.getDashboardStats = async (req, res) => {
     }
     const collegeId = req.college._id;
 
-    let classQuery = { collegeId, status: 'Active' };
-    if (req.teacher && req.teacher.designation === 'HOD' && req.teacher.department) {
-      classQuery.department = req.teacher.department;
-    } else {
-      classQuery.teacher = teacherId;
-    }
-    const classes = await SubjectAllocation.find(classQuery);
-    
-    // Total unique students across these classes
-    const studentQueries = classes.map(c => {
-      const year = getYearFromSemester(c.semester);
-      let query = {
-        collegeId,
-        branch: new RegExp(escapeRegex(c.courseName || ''), 'i'),
-        status: 'Active'
-      };
-      if (year) query.year = year;
-      return Student.find(query).select('_id').lean();
-    });
+    const classQuery = buildTeacherClassQuery(teacherId, req.teacher, collegeId);
+    const noticeQuery = buildTeacherNoticeQuery(teacherId, req.teacher, collegeId, req.employee);
+    const isHOD = isTeacherHod(req.teacher);
+    const assignQuery = isHOD ? { collegeId } : { collegeId, teacherId };
 
-    const studentsLists = await Promise.all(studentQueries);
-    const uniqueStudentIds = new Set();
-    studentsLists.forEach(list => list.forEach(s => uniqueStudentIds.add(String(s._id))));
-    const totalStudents = uniqueStudentIds.size;
+    const [classes, noticesCount, assignmentsCount, recentNotices] = await Promise.all([
+      SubjectAllocation.find(classQuery).sort({ semester: 1, subjectName: 1 }).lean(),
+      Notice.countDocuments(noticeQuery),
+      Assignment.countDocuments(assignQuery),
+      Notice.find(noticeQuery).sort({ createdAt: -1 }).limit(3).lean()
+    ]);
 
-    // Recent Notices count
-    let noticeQuery = { collegeId, status: 'Published' };
-    if (!(req.teacher && req.teacher.designation === 'HOD')) {
-      noticeQuery.postedById = teacherId;
-    }
-    const noticesCount = await Notice.countDocuments(noticeQuery);
+    const orFilters = classes
+      .map((c) => buildStudentFilterForAllocation(c))
+      .filter(Boolean);
+    const totalStudents = orFilters.length > 0
+      ? await Student.countDocuments({ collegeId, status: 'Active', $or: orFilters })
+      : 0;
 
-    // Assignments count
-    let assignQuery = { collegeId };
-    if (!(req.teacher && req.teacher.designation === 'HOD')) {
-      assignQuery.teacherId = teacherId;
-    }
-    const assignmentsCount = await Assignment.countDocuments(assignQuery);
-
-    // Upcoming Classes (just top 3 allocated classes)
+    // Upcoming Classes (top 3 allocated classes)
     const upcomingClasses = classes.slice(0, 3);
-    
-    // Recent Notices data
-    const recentNotices = await Notice.find(noticeQuery).sort({ createdAt: -1 }).limit(3);
 
     res.json({
       classesCount: classes.length,
@@ -98,14 +161,8 @@ exports.getMyClasses = async (req, res) => {
       return res.status(401).json({ message: 'Teacher identification failed.' });
     }
 
-    let query = { collegeId: req.college._id, status: 'Active' };
-    if (req.teacher && req.teacher.designation === 'HOD' && req.teacher.department) {
-      query.department = req.teacher.department;
-    } else {
-      query.teacher = teacherId;
-    }
-
-    const classes = await SubjectAllocation.find(query).sort({ semester: 1, subjectName: 1 });
+    const query = buildTeacherClassQuery(teacherId, req.teacher, req.college._id);
+    const classes = await SubjectAllocation.find(query).sort({ semester: 1, subjectName: 1 }).lean();
 
     res.json(classes);
   } catch (error) {
@@ -117,25 +174,20 @@ exports.getMyClasses = async (req, res) => {
 exports.getClassStudents = async (req, res) => {
   try {
     const classId = req.params.classId;
-    const allocation = await SubjectAllocation.findById(classId);
+    const allocation = await SubjectAllocation.findOne({ _id: classId, collegeId: req.college._id }).lean();
     
     if (!allocation) {
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    const targetYear = getYearFromSemester(allocation.semester);
-    
-    let query = {
-      branch: new RegExp(allocation.courseName, 'i'),
+    const studentFilter = buildStudentFilterForAllocation(allocation);
+    const query = {
       collegeId: req.college._id,
-      status: 'Active'
+      status: 'Active',
+      ...(studentFilter || { branch: new RegExp(escapeRegex(allocation.courseName || ''), 'i') })
     };
 
-    if (targetYear) {
-      query.year = targetYear;
-    }
-
-    const students = await Student.find(query).select('-password').sort({ studentName: 1 });
+    const students = await Student.find(query).select('-password -fcmTokens').sort({ studentName: 1 }).lean();
 
     res.json(students);
   } catch (error) {
@@ -228,6 +280,355 @@ exports.getSingleStudentAttendanceHistory = async (req, res) => {
   }
 };
 
+// Comprehensive multi-filter attendance performance report for Teacher Portal
+exports.getAttendanceReport = async (req, res) => {
+  try {
+    const teacherId = getTeacherId(req);
+    if (!teacherId) {
+      return res.status(401).json({ message: 'Teacher identification failed.' });
+    }
+    const collegeId = req.college._id;
+
+    const {
+      department,
+      branch,
+      year,
+      semester,
+      subject,
+      session,
+      startDate,
+      endDate,
+      search
+    } = req.query;
+
+    const classQuery = buildTeacherClassQuery(teacherId, req.teacher, collegeId);
+    const allClasses = await SubjectAllocation.find(classQuery)
+      .sort({ department: 1, courseName: 1, semester: 1, subjectName: 1 })
+      .lean();
+
+    const [collegeDbSessions, studentSessions] = await Promise.all([
+      Session.distinct('name', { collegeId }),
+      Student.distinct('session', { collegeId })
+    ]);
+
+    const cleanUnique = (arr) =>
+      Array.from(new Set(arr.map((v) => (v !== undefined && v !== null ? String(v).trim() : '')).filter(Boolean)));
+
+    const filterOptions = {
+      departments: cleanUnique(allClasses.map((c) => c.department)).sort(),
+      branches: cleanUnique(allClasses.map((c) => c.courseName)).sort(),
+      years: cleanUnique([
+        ...allClasses.map((c) => getYearFromSemester(c.semester)),
+        '1st Year',
+        '2nd Year',
+        '3rd Year',
+        '4th Year'
+      ]).sort(),
+      semesters: Array.from(
+        new Set(allClasses.map((c) => Number(String(c.semester || '').replace(/[^0-9]/g, ''))).filter((n) => !Number.isNaN(n) && n > 0))
+      ).sort((a, b) => a - b),
+      subjects: Array.from(
+        new Map(
+          allClasses
+            .filter((c) => c.subjectName)
+            .map((c) => [
+              `${c.subjectName}__${c.subjectCode || ''}`,
+              {
+                name: c.subjectName,
+                code: c.subjectCode || '',
+                department: c.department || '',
+                courseName: c.courseName || '',
+                semester: c.semester
+              }
+            ])
+        ).values()
+      ).sort((a, b) => a.name.localeCompare(b.name)),
+      sessions: cleanUnique([...collegeDbSessions, ...studentSessions]).sort()
+    };
+
+    // Narrow accessible classes by department, branch, year, semester, subject
+    const semFilterNum = semester && semester !== 'All Semesters'
+      ? Number(String(semester).replace(/[^0-9]/g, ''))
+      : null;
+
+    const filteredClasses = allClasses.filter((cls) => {
+      if (department && department !== 'All Departments' && department !== '') {
+        if (String(cls.department || '').trim().toLowerCase() !== String(department).trim().toLowerCase()) {
+          return false;
+        }
+      }
+      if (branch && branch !== 'All Branches' && branch !== '') {
+        if (String(cls.courseName || '').trim().toLowerCase() !== String(branch).trim().toLowerCase()) {
+          return false;
+        }
+      }
+      if (semFilterNum !== null && !Number.isNaN(semFilterNum) && semFilterNum > 0) {
+        if (Number(cls.semester) !== semFilterNum) {
+          return false;
+        }
+      }
+      if (subject && subject !== 'All Subjects' && subject !== '') {
+        const matchById = String(cls._id) === String(subject) || String(cls.subject) === String(subject);
+        const matchByName = String(cls.subjectName || '').trim().toLowerCase() === String(subject).trim().toLowerCase();
+        if (!matchById && !matchByName) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const filteredClassIds = filteredClasses.map((c) => c._id);
+    const classById = new Map(filteredClasses.map((c) => [String(c._id), c]));
+
+    // Build student query from matching classes + explicit student-level filters
+    const studentOrFilters = filteredClasses
+      .map((c) => buildStudentFilterForAllocation(c))
+      .filter(Boolean);
+
+    let students = [];
+    if (studentOrFilters.length > 0) {
+      const studentQuery = {
+        collegeId,
+        status: 'Active',
+        $or: studentOrFilters
+      };
+      const extraAnd = [];
+      if (department && department !== 'All Departments' && department !== '') {
+        extraAnd.push({ course: new RegExp(`^${escapeRegex(department)}$`, 'i') });
+      }
+      if (branch && branch !== 'All Branches' && branch !== '') {
+        extraAnd.push({ branch: new RegExp(`^${escapeRegex(branch)}$`, 'i') });
+      }
+      if (year && year !== 'All Years' && year !== '') {
+        extraAnd.push({ year });
+      }
+      if (semFilterNum !== null && !Number.isNaN(semFilterNum) && semFilterNum > 0) {
+        extraAnd.push({
+          semester: { $in: [semFilterNum, String(semFilterNum), `Sem ${semFilterNum}`, `Semester ${semFilterNum}`] }
+        });
+      }
+      if (session && session !== 'All Sessions' && session !== '') {
+        extraAnd.push({ session: String(session).trim() });
+      }
+      if (search && search.trim() !== '') {
+        const rx = new RegExp(escapeRegex(search.trim()), 'i');
+        extraAnd.push({
+          $or: [
+            { studentName: rx },
+            { studentId: rx },
+            { rollNo: rx },
+            { email: rx },
+            { phone: rx }
+          ]
+        });
+      }
+      if (extraAnd.length > 0) {
+        studentQuery.$and = extraAnd;
+      }
+
+      students = await Student.find(studentQuery)
+        .select('studentId rollNo studentName course branch year semester session email phone status')
+        .sort({ studentName: 1 })
+        .lean();
+    }
+
+    // Fetch attendance documents for filtered classes + optional date range
+    const attQuery = {
+      collegeId,
+      classId: { $in: filteredClassIds }
+    };
+    if (startDate || endDate) {
+      attQuery.date = {};
+      if (startDate) {
+        const s = new Date(startDate);
+        s.setHours(0, 0, 0, 0);
+        attQuery.date.$gte = s;
+      }
+      if (endDate) {
+        const e = new Date(endDate);
+        e.setHours(23, 59, 59, 999);
+        attQuery.date.$lte = e;
+      }
+    }
+
+    const attendanceDocs = filteredClassIds.length > 0
+      ? await StudentAttendance.find(attQuery)
+          .populate('records.studentId', 'studentName studentId rollNo course branch year semester session')
+          .sort({ date: -1 })
+          .lean()
+      : [];
+
+    // Aggregate per-student stats (overall + per-subject) and build date-wise lecture logs
+    const studentPerfMap = new Map();
+    for (const s of students) {
+      studentPerfMap.set(String(s._id), {
+        _id: s._id,
+        studentId: s.studentId || '',
+        rollNo: s.rollNo || '',
+        studentName: s.studentName || 'Unknown',
+        course: s.course || '',
+        branch: s.branch || '',
+        year: s.year || '',
+        semester: s.semester || '',
+        session: s.session || '',
+        email: s.email || '',
+        phone: s.phone || '',
+        present: 0,
+        absent: 0,
+        late: 0,
+        total: 0,
+        percentage: 0,
+        lastMarkedDate: null,
+        subjectMap: new Map(),
+        dateLogs: []
+      });
+    }
+
+    const sessionLogs = [];
+
+    for (const doc of attendanceDocs) {
+      const cls = classById.get(String(doc.classId));
+      const allRecs = Array.isArray(doc.records) ? doc.records : [];
+      // If student-level filters (session/year/search) are active, keep sessionLogs consistent or filter records when needed
+      let present = 0;
+      let absent = 0;
+      let late = 0;
+
+      for (const rec of allRecs) {
+        if (rec.status === 'Present') present += 1;
+        else if (rec.status === 'Absent') absent += 1;
+        else if (rec.status === 'Late') late += 1;
+
+        const sid = rec.studentId?._id ? String(rec.studentId._id) : String(rec.studentId || '');
+        const entry = studentPerfMap.get(sid);
+        if (!entry) continue;
+
+        entry.total += 1;
+        if (rec.status === 'Present') entry.present += 1;
+        else if (rec.status === 'Absent') entry.absent += 1;
+        else if (rec.status === 'Late') entry.late += 1;
+
+        if (!entry.lastMarkedDate || new Date(doc.date) > new Date(entry.lastMarkedDate)) {
+          entry.lastMarkedDate = doc.date;
+        }
+
+        const subKey = cls ? String(cls._id) : String(doc.classId);
+        if (!entry.subjectMap.has(subKey)) {
+          entry.subjectMap.set(subKey, {
+            classId: subKey,
+            subjectName: cls?.subjectName || 'Subject',
+            subjectCode: cls?.subjectCode || '',
+            department: cls?.department || '',
+            courseName: cls?.courseName || '',
+            semester: cls?.semester || '',
+            present: 0,
+            absent: 0,
+            late: 0,
+            total: 0,
+            percentage: 0
+          });
+        }
+        const subStats = entry.subjectMap.get(subKey);
+        subStats.total += 1;
+        if (rec.status === 'Present') subStats.present += 1;
+        else if (rec.status === 'Absent') subStats.absent += 1;
+        else if (rec.status === 'Late') subStats.late += 1;
+
+        entry.dateLogs.push({
+          date: doc.date,
+          classId: subKey,
+          subjectName: cls?.subjectName || 'Subject',
+          subjectCode: cls?.subjectCode || '',
+          semester: cls?.semester || '',
+          status: rec.status,
+          remarks: rec.remarks || ''
+        });
+      }
+
+      sessionLogs.push({
+        _id: doc._id,
+        classId: doc.classId,
+        date: doc.date,
+        subjectName: cls?.subjectName || 'Subject',
+        subjectCode: cls?.subjectCode || '',
+        department: cls?.department || '',
+        courseName: cls?.courseName || '',
+        semester: cls?.semester || '',
+        total: allRecs.length,
+        present,
+        absent,
+        late,
+        records: allRecs
+      });
+    }
+
+    let totalMarkedEntries = 0;
+    let totalAttendedEntries = 0;
+    let above75Count = 0;
+    let below75Count = 0;
+    let noDataCount = 0;
+
+    const studentPerformance = Array.from(studentPerfMap.values()).map((st) => {
+      const attended = st.present + st.late;
+      const percentage = st.total > 0 ? Math.round((attended / st.total) * 100) : 0;
+
+      totalMarkedEntries += st.total;
+      totalAttendedEntries += attended;
+      if (st.total === 0) noDataCount += 1;
+      else if (percentage >= 75) above75Count += 1;
+      else below75Count += 1;
+
+      const subjectBreakdown = Array.from(st.subjectMap.values())
+        .map((sub) => ({
+          ...sub,
+          percentage: sub.total > 0 ? Math.round(((sub.present + sub.late) / sub.total) * 100) : 0
+        }))
+        .sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+
+      return {
+        _id: st._id,
+        studentId: st.studentId,
+        rollNo: st.rollNo,
+        studentName: st.studentName,
+        course: st.course,
+        branch: st.branch,
+        year: st.year,
+        semester: st.semester,
+        session: st.session,
+        email: st.email,
+        phone: st.phone,
+        present: st.present,
+        absent: st.absent,
+        late: st.late,
+        total: st.total,
+        percentage,
+        lastMarkedDate: st.lastMarkedDate,
+        subjectBreakdown,
+        dateLogs: st.dateLogs
+      };
+    });
+
+    const summary = {
+      totalStudents: studentPerformance.length,
+      totalSessionsConducted: sessionLogs.length,
+      averageAttendance: totalMarkedEntries > 0 ? Math.round((totalAttendedEntries / totalMarkedEntries) * 100) : 0,
+      above75Count,
+      below75Count,
+      noDataCount
+    };
+
+    res.json({
+      filterOptions,
+      summary,
+      studentPerformance,
+      sessionLogs
+    });
+  } catch (error) {
+    console.error('Attendance report error:', error);
+    res.status(500).json({ message: 'Error generating attendance report', error: error.message });
+  }
+};
+
 // Save or update attendance for a class on a specific date
 exports.saveClassAttendance = async (req, res) => {
   try {
@@ -298,18 +699,19 @@ exports.saveClassAttendance = async (req, res) => {
 exports.getClassNotices = async (req, res) => {
   try {
     const teacherId = getTeacherId(req);
-    const teacherDept = req.teacher?.department || req.employee?.department || '';
+    const deptValues = parseCsvValues(req.teacher?.department || req.employee?.department || '');
     let query = { collegeId: req.college._id };
-    if (!(req.teacher && req.teacher.designation === 'HOD')) {
+    if (!isTeacherHod(req.teacher)) {
       const orFilters = [
         { postedById: teacherId },
         { status: 'Published', targetAudience: { $in: ['All Staff', 'All'] } }
       ];
-      if (teacherDept) {
+      if (deptValues.length > 0) {
+        const deptRegexes = deptValues.map((d) => new RegExp(`^${escapeRegex(d)}$`, 'i'));
         orFilters.push({
           status: 'Published',
           targetAudience: 'Specific Department',
-          department: new RegExp(escapeRegex(teacherDept), 'i')
+          department: { $in: deptRegexes }
         });
       }
       query.$or = orFilters;
@@ -394,7 +796,7 @@ exports.deleteClassNotice = async (req, res) => {
     const { noticeId } = req.params;
     const teacherId = getTeacherId(req);
     const deleteFilter = { _id: noticeId, collegeId: req.college._id };
-    if (!(req.teacher && req.teacher.designation === 'HOD') && req.userRole !== 'college_admin') {
+    if (!isTeacherHod(req.teacher) && req.userRole !== 'college_admin') {
       deleteFilter.postedById = teacherId;
     }
     const notice = await Notice.findOneAndDelete(deleteFilter);
@@ -416,11 +818,14 @@ exports.getClassStudyMaterials = async (req, res) => {
     if (!allocation) return res.status(404).json({ message: 'Class not found' });
 
     let query = {
-      course: allocation.courseName,
+      $or: [
+        { course: allocation.courseName },
+        { branch: allocation.courseName }
+      ],
       subject: allocation.subjectName,
       collegeId: req.college._id
     };
-    if (!(req.teacher && req.teacher.designation === 'HOD')) {
+    if (!isTeacherHod(req.teacher)) {
       query.uploadedBy = getTeacherId(req);
     }
     const materials = await StudyMaterial.find(query).populate('uploadedBy', 'name').sort({ createdAt: -1 });
@@ -436,18 +841,25 @@ exports.uploadStudyMaterial = async (req, res) => {
   try {
     const { classId } = req.params;
     const { title, type, fileUrl, size } = req.body;
+
+    if (!title || !String(title).trim() || !fileUrl || !String(fileUrl).trim()) {
+      return res.status(400).json({ message: 'Title and file or URL link are required' });
+    }
     
     const allocation = await SubjectAllocation.findById(classId);
     if (!allocation) return res.status(404).json({ message: 'Class not found' });
 
+    const teacherName = allocation.teacherName || (req.teacher ? req.teacher.name : 'Faculty');
     const newMaterial = new StudyMaterial({
-      title,
-      type,
-      fileUrl,
-      size,
+      title: String(title).trim(),
+      type: type || 'PDF',
+      fileUrl: String(fileUrl).trim(),
+      size: size || 'Unknown',
       course: allocation.courseName,
+      branch: allocation.department || allocation.courseName,
       subject: allocation.subjectName,
       uploadedBy: getTeacherId(req),
+      uploadedByName: teacherName,
       collegeId: req.college._id
     });
 
@@ -458,7 +870,6 @@ exports.uploadStudyMaterial = async (req, res) => {
       const io = req.app.get('io');
       const connectedUsers = req.app.get('connectedUsers');
       const { notifyStudentsOfClass } = require('../utils/studentNotificationHelper');
-      const teacherName = allocation.teacherName || (req.teacher ? req.teacher.name : 'Faculty');
 
       await notifyStudentsOfClass({
         collegeId: req.college._id,
@@ -487,6 +898,24 @@ exports.uploadStudyMaterial = async (req, res) => {
   }
 };
 
+// Delete study material
+exports.deleteStudyMaterial = async (req, res) => {
+  try {
+    const { materialId } = req.params;
+    const query = { _id: materialId, collegeId: req.college._id };
+    if (!isTeacherHod(req.teacher)) {
+      query.uploadedBy = getTeacherId(req);
+    }
+    const deleted = await StudyMaterial.findOneAndDelete(query);
+    if (!deleted) {
+      return res.status(404).json({ message: 'Study material not found or unauthorized' });
+    }
+    res.status(200).json({ message: 'Study material deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ message: 'Error deleting study material', error: error.message });
+  }
+};
+
 // Get Assignments
 exports.getClassAssignments = async (req, res) => {
   try {
@@ -506,7 +935,7 @@ exports.getClassAssignments = async (req, res) => {
       semester: { $in: semValues },
       collegeId: req.college._id
     };
-    if (!(req.teacher && req.teacher.designation === 'HOD')) {
+    if (!isTeacherHod(req.teacher)) {
       query.teacherId = getTeacherId(req);
     }
     const assignments = await Assignment.find(query).sort({ createdAt: -1 });
@@ -517,16 +946,145 @@ exports.getClassAssignments = async (req, res) => {
   }
 };
 
+const {
+  buildHodStudentComplaintQuery,
+  enrichComplaintStudentMeta,
+  notifyComplaintStakeholders,
+  notifyComplaintUpdate
+} = require('../utils/complaintRoutingHelper');
+
 exports.getMyComplaints = async (req, res) => {
   try {
     const teacherId = getTeacherId(req);
     const complaints = await Complaint.find({ 
       submittedById: teacherId, 
       collegeId: req.college._id 
-    }).sort({ createdAt: -1 });
+    }).sort({ createdAt: -1 }).lean();
     res.json(complaints);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching complaints', error: error.message });
+  }
+};
+
+// Get Student Complaints for HOD's managed department(s) / courses / branches
+exports.getDepartmentComplaints = async (req, res) => {
+  try {
+    const isHod = isTeacherHod(req.teacher);
+    const managedDepartments = parseCsvValues(req.teacher?.department);
+
+    if (!isHod) {
+      return res.json({
+        isHod: false,
+        managedDepartments: [],
+        stats: { total: 0, pending: 0, inProgress: 0, resolved: 0, rejected: 0 },
+        complaints: []
+      });
+    }
+
+    const baseQuery = await buildHodStudentComplaintQuery(req.college._id, req.teacher);
+    const { status, category, priority, search, department } = req.query;
+
+    const filterQuery = { ...baseQuery };
+    const andExtra = [];
+
+    if (status && status !== 'All') filterQuery.status = status;
+    if (category && category !== 'All') filterQuery.category = category;
+    if (priority && priority !== 'All') filterQuery.priority = priority;
+    if (department && department !== 'All') {
+      const deptRx = new RegExp(`^${escapeRegex(department.trim())}$`, 'i');
+      andExtra.push({
+        $or: [
+          { department: deptRx },
+          { targetDepartment: deptRx },
+          { course: deptRx },
+          { branch: deptRx }
+        ]
+      });
+    }
+    if (search && search.trim()) {
+      const sRx = new RegExp(escapeRegex(search.trim()), 'i');
+      andExtra.push({
+        $or: [
+          { complaintId: sRx },
+          { subject: sRx },
+          { submittedBy: sRx },
+          { studentCode: sRx },
+          { description: sRx },
+          { department: sRx },
+          { targetDepartment: sRx },
+          { course: sRx },
+          { branch: sRx }
+        ]
+      });
+    }
+    if (andExtra.length > 0) {
+      filterQuery.$and = andExtra;
+    }
+
+    const [rawComplaints, total, pending, inProgress, resolved, rejected] = await Promise.all([
+      Complaint.find(filterQuery).sort({ createdAt: -1 }).lean(),
+      Complaint.countDocuments(baseQuery),
+      Complaint.countDocuments({ ...baseQuery, status: 'Pending' }),
+      Complaint.countDocuments({ ...baseQuery, status: 'In Progress' }),
+      Complaint.countDocuments({ ...baseQuery, status: 'Resolved' }),
+      Complaint.countDocuments({ ...baseQuery, status: 'Rejected' })
+    ]);
+
+    const complaints = await enrichComplaintStudentMeta(rawComplaints);
+
+    res.json({
+      isHod: true,
+      managedDepartments,
+      stats: { total, pending, inProgress, resolved, rejected },
+      complaints
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Error fetching department student complaints', error: error.message });
+  }
+};
+
+// Update Student Complaint by related HOD
+exports.updateDepartmentComplaint = async (req, res) => {
+  try {
+    if (!isTeacherHod(req.teacher)) {
+      return res.status(403).json({ message: 'Only HOD can update department student complaints.' });
+    }
+
+    const baseQuery = await buildHodStudentComplaintQuery(req.college._id, req.teacher);
+    const existing = await Complaint.findOne({ _id: req.params.id, ...baseQuery });
+    if (!existing) {
+      return res.status(404).json({ message: 'Complaint not found in your department.' });
+    }
+
+    const updates = {};
+    if (req.body.status && ['Pending', 'In Progress', 'Resolved', 'Rejected'].includes(req.body.status)) {
+      updates.status = req.body.status;
+    }
+    if (req.body.adminReply !== undefined) {
+      updates.adminReply = String(req.body.adminReply || '').trim();
+    }
+    if (req.body.priority && ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority)) {
+      updates.priority = req.body.priority;
+    }
+    updates.updatedByName = req.teacher?.name || 'HOD';
+    updates.updatedByRole = 'HOD';
+
+    const updated = await Complaint.findByIdAndUpdate(
+      existing._id,
+      { $set: updates },
+      { new: true, runValidators: true }
+    ).lean();
+
+    await notifyComplaintUpdate({
+      req,
+      complaint: updated,
+      actorName: req.teacher?.name || 'HOD',
+      actorRole: 'HOD'
+    });
+
+    res.json({ message: 'Complaint updated successfully', complaint: updated });
+  } catch (error) {
+    res.status(500).json({ message: 'Error updating complaint', error: error.message });
   }
 };
 
@@ -587,6 +1145,7 @@ exports.submitComplaint = async (req, res) => {
   try {
     const { subject, category, description, priority } = req.body;
     const teacherId = getTeacherId(req);
+    const teacherDept = req.teacher?.department || req.employee?.department || category || 'General';
     
     const newComplaint = new Complaint({
       complaintId: 'CMP' + Date.now(),
@@ -597,10 +1156,14 @@ exports.submitComplaint = async (req, res) => {
       status: 'Pending',
       submittedBy: req.teacher ? req.teacher.name : (req.employee ? req.employee.name : 'Teacher'),
       submittedById: teacherId,
+      submittedByRole: 'Teacher',
+      department: teacherDept,
+      targetDepartment: category || teacherDept,
       collegeId: req.college._id
     });
     
     await newComplaint.save();
+    await notifyComplaintStakeholders({ req, complaint: newComplaint, student: null });
     res.status(201).json({ message: 'Complaint submitted successfully', data: newComplaint });
   } catch (error) {
     res.status(500).json({ message: 'Error submitting complaint', error: error.message });

@@ -18,5 +18,7 @@ const noticeSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 noticeSchema.index({ noticeId: 1, collegeId: 1 });
+noticeSchema.index({ collegeId: 1, status: 1, dateOfPublishing: -1 });
+noticeSchema.index({ collegeId: 1, status: 1, targetAudience: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Notice', noticeSchema);

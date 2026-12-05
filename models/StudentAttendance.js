@@ -16,5 +16,8 @@ const studentAttendanceSchema = new mongoose.Schema({
 
 // Ensure one attendance record per class per day
 studentAttendanceSchema.index({ classId: 1, date: 1, collegeId: 1 }, { unique: true });
+studentAttendanceSchema.index({ collegeId: 1, date: -1 });
+studentAttendanceSchema.index({ collegeId: 1, classId: 1, date: -1 });
+studentAttendanceSchema.index({ collegeId: 1, 'records.studentId': 1, date: -1 });
 
 module.exports = mongoose.model('StudentAttendance', studentAttendanceSchema);

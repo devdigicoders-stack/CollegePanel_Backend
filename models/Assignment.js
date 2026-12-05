@@ -24,6 +24,9 @@ const assignmentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 assignmentSchema.index({ assignmentId: 1, collegeId: 1 });
+assignmentSchema.index({ collegeId: 1, status: 1, createdAt: -1 });
+assignmentSchema.index({ collegeId: 1, teacherId: 1, createdAt: -1 });
+assignmentSchema.index({ collegeId: 1, semester: 1, dueDate: 1 });
 
 module.exports = mongoose.model('Assignment', assignmentSchema);
 

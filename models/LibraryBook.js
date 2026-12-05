@@ -22,5 +22,7 @@ const libraryBookSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 libraryBookSchema.index({ accessionNo: 1, collegeId: 1 }, { unique: true });
+libraryBookSchema.index({ collegeId: 1, createdAt: -1 });
+libraryBookSchema.index({ collegeId: 1, category: 1, status: 1 });
 
 module.exports = mongoose.model('LibraryBook', libraryBookSchema);

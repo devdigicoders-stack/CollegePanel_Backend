@@ -14,5 +14,6 @@ const courseSchema = new mongoose.Schema({
 
 // Ensure course code is unique per college (and unique for masters where collegeId is null)
 courseSchema.index({ code: 1, collegeId: 1 }, { unique: true });
+courseSchema.index({ collegeId: 1, status: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Course', courseSchema);

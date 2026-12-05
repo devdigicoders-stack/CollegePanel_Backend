@@ -20,11 +20,22 @@ const generateCaseNo = async (collegeId) => {
 
 const getStats = async (req, res) => {
   try {
-    const books = await LibraryBook.find({ collegeId: req.college._id });
-    const transactions = await LibraryTransaction.find({ collegeId: req.college._id })
-      .populate('bookId', 'title')
-      .populate('studentId', 'studentName firstName lastName')
-      .sort({ createdAt: -1 });
+    const Teacher = require('../models/Teacher');
+    const Employee = require('../models/Employee');
+    const collegeId = req.college._id;
+
+    const [books, transactions, activeStudents, activeTeachers, activeEmployees] = await Promise.all([
+      LibraryBook.find({ collegeId }).select('totalCopies availableCopies status').lean(),
+      LibraryTransaction.find({ collegeId })
+        .select('bookId studentId memberName issueDate dueDate status fineStatus fineAmount paidAmount createdAt')
+        .populate('bookId', 'title')
+        .populate('studentId', 'studentName firstName lastName')
+        .sort({ createdAt: -1 })
+        .lean(),
+      Student.countDocuments({ collegeId, status: 'Active' }),
+      Teacher.countDocuments({ collegeId, status: 'Active' }),
+      Employee.countDocuments({ collegeId, status: 'Active' })
+    ]);
 
     const total = books.reduce((acc, b) => acc + (b.totalCopies || 0), 0);
     const available = books.reduce((acc, b) => acc + (b.availableCopies || 0), 0);
@@ -57,12 +68,6 @@ const getStats = async (req, res) => {
       return acc + (remaining > 0 ? remaining : 0);
     }, 0);
 
-    const Teacher = require('../models/Teacher');
-    const Employee = require('../models/Employee');
-
-    const activeStudents = await Student.countDocuments({ collegeId: req.college._id, status: 'Active' });
-    const activeTeachers = await Teacher.countDocuments({ collegeId: req.college._id, status: 'Active' });
-    const activeEmployees = await Employee.countDocuments({ collegeId: req.college._id, status: 'Active' });
     const activeMembers = activeStudents + activeTeachers + activeEmployees;
 
     // Format top 5 recent issues
@@ -1746,12 +1751,11 @@ exports.getMembers = async (req, res) => {
     let members = [];
 
     const searchQuery = search ? search.trim() : '';
+    const escaped = searchQuery ? searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const regex = escaped ? new RegExp(escaped, 'i') : null;
 
-    // 1. Search Students
     const studentFilter = { collegeId, status: { $ne: 'Dropped' } };
-    if (searchQuery) {
-      const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(escaped, 'i');
+    if (regex) {
       studentFilter.$or = [
         { studentName: regex },
         { firstName: regex },
@@ -1764,7 +1768,35 @@ exports.getMembers = async (req, res) => {
         { phone: regex }
       ];
     }
-    const students = await Student.find(studentFilter).limit(20).lean();
+
+    const Teacher = require('../models/Teacher');
+    const teacherFilter = { collegeId, status: 'Active' };
+    if (regex) {
+      teacherFilter.$or = [
+        { name: regex },
+        { employeeId: regex },
+        { teacherId: regex },
+        { email: regex },
+        { phone: regex }
+      ];
+    }
+
+    const Employee = require('../models/Employee');
+    const empFilter = { collegeId, status: 'Active' };
+    if (regex) {
+      empFilter.$or = [
+        { name: regex },
+        { employeeId: regex },
+        { email: regex },
+        { phone: regex }
+      ];
+    }
+
+    const [students, teachers, employees] = await Promise.all([
+      Student.find(studentFilter).select('studentName firstName lastName studentId enrollmentNo rollNo rollNumber branch semester phone email').limit(20).lean(),
+      Teacher.find(teacherFilter).select('name employeeId teacherId department phone email').limit(10).lean().catch(() => []),
+      Employee.find(empFilter).select('name employeeId department phone email').limit(10).lean().catch(() => [])
+    ]);
 
     students.forEach(s => {
       members.push({
@@ -1779,66 +1811,29 @@ exports.getMembers = async (req, res) => {
       });
     });
 
-    // 2. Search Teachers
-    try {
-      const Teacher = require('../models/Teacher');
-      const teacherFilter = { collegeId, status: 'Active' };
-      if (searchQuery) {
-        const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const regex = new RegExp(escaped, 'i');
-        teacherFilter.$or = [
-          { name: regex },
-          { employeeId: regex },
-          { teacherId: regex },
-          { email: regex },
-          { phone: regex }
-        ];
-      }
-      const teachers = await Teacher.find(teacherFilter).limit(10).lean();
-      teachers.forEach(t => {
-        members.push({
-          _id: t._id,
-          name: t.name || 'Teacher',
-          type: 'Teacher',
-          code: t.employeeId || t.teacherId || 'N/A',
-          branch: t.department || '',
-          phone: t.phone || '',
-          email: t.email || ''
-        });
+    teachers.forEach(t => {
+      members.push({
+        _id: t._id,
+        name: t.name || 'Teacher',
+        type: 'Teacher',
+        code: t.employeeId || t.teacherId || 'N/A',
+        branch: t.department || '',
+        phone: t.phone || '',
+        email: t.email || ''
       });
-    } catch (e) {
-      // Teacher search fallback
-    }
+    });
 
-    // 3. Search Staff / Employees
-    try {
-      const Employee = require('../models/Employee');
-      const empFilter = { collegeId, status: 'Active' };
-      if (searchQuery) {
-        const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const regex = new RegExp(escaped, 'i');
-        empFilter.$or = [
-          { name: regex },
-          { employeeId: regex },
-          { email: regex },
-          { phone: regex }
-        ];
-      }
-      const employees = await Employee.find(empFilter).limit(10).lean();
-      employees.forEach(e => {
-        members.push({
-          _id: e._id,
-          name: e.name || 'Employee',
-          type: 'Staff',
-          code: e.employeeId || 'N/A',
-          branch: e.department || '',
-          phone: e.phone || '',
-          email: e.email || ''
-        });
+    employees.forEach(e => {
+      members.push({
+        _id: e._id,
+        name: e.name || 'Employee',
+        type: 'Staff',
+        code: e.employeeId || 'N/A',
+        branch: e.department || '',
+        phone: e.phone || '',
+        email: e.email || ''
       });
-    } catch (e) {
-      // Employee search fallback
-    }
+    });
 
     res.status(200).json({ members });
   } catch (error) {

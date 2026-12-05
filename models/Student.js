@@ -85,6 +85,12 @@ const studentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 studentSchema.index({ studentId: 1, collegeId: 1 }, { unique: true });
-studentSchema.index({ username: 1, collegeId: 1 }, { unique: true, sparse: true });
+studentSchema.index(
+  { username: 1, collegeId: 1 },
+  { unique: true, partialFilterExpression: { username: { $type: 'string' } } }
+);
+studentSchema.index({ collegeId: 1, status: 1, createdAt: -1 });
+studentSchema.index({ collegeId: 1, branch: 1, year: 1, session: 1, course: 1, status: 1 });
+studentSchema.index({ collegeId: 1, email: 1 });
 
 module.exports = mongoose.model('Student', studentSchema);

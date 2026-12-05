@@ -20,12 +20,17 @@ const storage = multer.diskStorage({
   }
 });
 
+const MAX_UPLOAD_SIZE_MB = 50;
+
 const upload = multer({ 
   storage: storage,
-  limits: { fileSize: 5 * 1024 * 1024 } // 5MB limit
+  limits: { fileSize: MAX_UPLOAD_SIZE_MB * 1024 * 1024 } // 50MB limit
 });
 
-router.post('/', upload.single('file'), (req, res) => {
+router.post('/', (req, res, next) => {
+  req.uploadMaxSizeMB = MAX_UPLOAD_SIZE_MB;
+  next();
+}, upload.single('file'), (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No file uploaded' });
@@ -36,7 +41,8 @@ router.post('/', upload.single('file'), (req, res) => {
     res.status(200).json({ 
       success: true,
       url: fileUrl,
-      filename: req.file.filename
+      filename: req.file.filename,
+      size: req.file.size
     });
   } catch (error) {
     res.status(500).json({ message: 'Error uploading file', error: error.message });

@@ -11,4 +11,7 @@ const liveNotificationSchema = new mongoose.Schema({
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
 
+liveNotificationSchema.index({ collegeId: 1, userId: 1, isRead: 1, createdAt: -1 });
+liveNotificationSchema.index({ collegeId: 1, role: 1, createdAt: -1 });
+
 module.exports = mongoose.model('LiveNotification', liveNotificationSchema);

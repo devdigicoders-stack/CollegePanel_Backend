@@ -41,22 +41,27 @@ exports.getAdmissions = async (req, res) => {
       ];
     }
 
-    // Get total count
-    const total = await Admission.countDocuments(filter);
+    const limitNum = parseInt(limit, 10) || 10;
+    const pageNum = parseInt(page, 10) || 1;
+    const skipNum = (pageNum - 1) * limitNum;
 
-    // Get paginated results
-    const admissions = await Admission.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit));
+    // Fetch total count and paginated results in parallel
+    const [total, admissions] = await Promise.all([
+      Admission.countDocuments(filter),
+      Admission.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skipNum)
+        .limit(limitNum)
+        .lean()
+    ]);
 
     res.json({
       admissions,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: pageNum,
+        limit: limitNum,
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / limitNum)
       }
     });
   } catch (error) {
@@ -72,7 +77,7 @@ exports.getAdmissionById = async (req, res) => {
     const admission = await Admission.findOne({
       _id: req.params.id,
       collegeId: req.college._id
-    });
+    }).lean();
 
     if (!admission) {
       return res.status(404).json({ message: 'Admission not found' });
@@ -272,6 +277,7 @@ exports.createPublicAdmission = async (req, res) => {
         status: 'Pending',
         documents: finalDocuments,
         collegeId,
+        academicSession: otherFields.academicSession || otherFields.session || '',
         ...otherFields
       });
 
@@ -490,9 +496,9 @@ exports.registerStudent = async (req, res) => {
     // Auto-generate IDs if not provided
     const year = new Date().getFullYear();
     
-    // Find highest numerical suffix across both Student and Admission collections
+    // Find highest numerical suffix across both Student and Admission collections for this college
     let maxNum = 0;
-    
+
     // Check existing Students for this year (scoped to college)
     const existingStudents = await Student.find({
       collegeId: req.college._id,
@@ -511,9 +517,10 @@ exports.registerStudent = async (req, res) => {
       }
     });
 
-    // Check existing Admissions for this college
+    // Check other Registered Admissions for this college (exclude current doc in case of retry)
     const existingAdmissions = await Admission.find({
       collegeId: req.college._id,
+      _id: { $ne: admission._id },
       registrationStatus: 'Registered'
     }).select('studentId rollNo').lean();
 
@@ -529,109 +536,139 @@ exports.registerStudent = async (req, res) => {
       }
     });
 
-    let nextNum = maxNum + 1;
-    let candidateStudentId = studentId || `STU${year}${nextNum.toString().padStart(3, '0')}`;
-    let candidateEnrollNo = enrollNo || `ENR/${year}/${nextNum.toString().padStart(3, '0')}`;
-    let candidateRollNo = rollNo || nextNum.toString().padStart(3, '0');
+    const assignNextIds = async (startNum, preferredIds = {}) => {
+      let n = startNum;
+      let nextStudentId = preferredIds.studentId || `STU${year}${n.toString().padStart(3, '0')}`;
+      let nextEnrollNo = preferredIds.enrollNo || `ENR/${year}/${n.toString().padStart(3, '0')}`;
+      let nextRollNo = preferredIds.rollNo || n.toString().padStart(3, '0');
 
-    // Guarantee collision-free IDs within this college by probing
-    while (
-      await Student.findOne({ studentId: candidateStudentId, collegeId: req.college._id }) ||
-      await Admission.findOne({ studentId: candidateStudentId, collegeId: req.college._id, _id: { $ne: admission._id } })
-    ) {
-      nextNum++;
-      candidateStudentId = `STU${year}${nextNum.toString().padStart(3, '0')}`;
-      candidateEnrollNo = `ENR/${year}/${nextNum.toString().padStart(3, '0')}`;
-      candidateRollNo = nextNum.toString().padStart(3, '0');
+      while (
+        await Student.findOne({ studentId: nextStudentId, collegeId: req.college._id }) ||
+        await Admission.findOne({ studentId: nextStudentId, collegeId: req.college._id, _id: { $ne: admission._id } })
+      ) {
+        n++;
+        nextStudentId = `STU${year}${n.toString().padStart(3, '0')}`;
+        nextEnrollNo = `ENR/${year}/${n.toString().padStart(3, '0')}`;
+        nextRollNo = n.toString().padStart(3, '0');
+      }
+      return { n, nextStudentId, nextEnrollNo, nextRollNo };
+    };
+
+    let { n: nextNum, nextStudentId: candidateStudentId, nextEnrollNo: candidateEnrollNo, nextRollNo: candidateRollNo } =
+      await assignNextIds(maxNum + 1, { studentId, enrollNo, rollNo });
+
+    const safeSemester = semester || admission.semester || 'Sem 1';
+    const safeSection = section || admission.section || 'A';
+    const safeSlug = (admission.name || 'student').toLowerCase().replace(/[^a-z0-9]/g, '.') || 'student';
+
+    // Ensure Student record is created BEFORE persisting Registered status on Admission
+    let studentRecord = await Student.findOne({ studentId: candidateStudentId, collegeId: req.college._id });
+    if (!studentRecord) {
+      const maxAttempts = 10;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let baseUsername = `${safeSlug}.${nextNum.toString().padStart(3, '0')}`;
+        let username = attempt > 1 ? `${baseUsername}.${Math.floor(100 + Math.random() * 900)}` : baseUsername;
+        let userCollides = await Student.findOne({ username, collegeId: req.college._id });
+        while (userCollides) {
+          username = `${baseUsername}.${Math.floor(100 + Math.random() * 900)}`;
+          userCollides = await Student.findOne({ username, collegeId: req.college._id });
+        }
+
+        try {
+          studentRecord = await Student.create({
+            studentId: candidateStudentId,
+            studentName: admission.name || 'Student',
+            email: admission.email || `${safeSlug}@student.edu`,
+            phone: admission.mobile || '',
+            gender: admission.gender || 'Male',
+            dob: admission.dob ? new Date(admission.dob) : new Date(),
+            address: admission.currentAddress || 'N/A',
+            bloodGroup: admission.bloodGroup || '',
+            course: admission.course,
+            session: admission.session || admission.academicSession || '',
+            branch: admission.branch || admission.course || '',
+            year: admission.year || '1st Year',
+            semester: safeSemester,
+            section: safeSection,
+            rollNo: candidateRollNo,
+            enrollmentNo: candidateEnrollNo,
+            enrollNo: candidateEnrollNo,
+            enrollmentDate: new Date(),
+            collegeId: admission.collegeId,
+            username: username,
+            password: `Student@123`,
+            // Demographics
+            aadhaar: admission.aadhaar || '',
+            religion: admission.religion || '',
+            nationality: admission.nationality || 'Indian',
+            category: admission.category || '',
+            admissionType: admission.admissionType || '',
+            // Parent Info
+            motherName: admission.motherName || '',
+            motherMobile: admission.motherMobile || '',
+            motherOccupation: admission.motherOccupation || '',
+            fatherName: admission.parentName || '',
+            fatherMobile: admission.fatherMobile || '',
+            fatherOccupation: admission.fatherOccupation || '',
+            guardianName: admission.guardianName || '',
+            guardianMobile: admission.guardianMobile || '',
+            annualIncome: admission.annualIncome || '',
+            parentEducation: admission.parentEducation || '',
+            // Full Address
+            city: admission.city || '',
+            district: admission.district || '',
+            state: admission.state || '',
+            pincode: admission.pincode || '',
+            permanentAddress: admission.permanentAddress || '',
+            permanentCity: admission.permanentCity || '',
+            permanentPincode: admission.permanentPincode || '',
+            // Academics
+            prevSchool: admission.prevSchool || '',
+            board: admission.board || '',
+            passingYear: admission.passingYear || '',
+            percentage: admission.percentage || '',
+            qualification: admission.qualification || '',
+            stream: admission.stream || '',
+            entranceName: admission.entranceName || '',
+            entranceScore: admission.entranceScore || '',
+            rank: admission.rank || '',
+            gapYear: admission.gapYear || '',
+            // Other
+            feePlan: admission.feePlan || '',
+            transportRequired: admission.transportRequired || 'No',
+            hostelRequired: admission.hostelRequired || 'No',
+            // Documents
+            documents: admission.documents || []
+          });
+          break;
+        } catch (createErr) {
+          if (createErr.code !== 11000 || attempt === maxAttempts) {
+            throw createErr;
+          }
+          // Self-heal legacy global indexes on students if encountered on an older environment
+          const msg = String(createErr.message || '');
+          if (msg.includes('index: studentId_1 ')) {
+            await Student.collection.dropIndex('studentId_1').catch(() => {});
+          }
+          if (msg.includes('index: username_1 ')) {
+            await Student.collection.dropIndex('username_1').catch(() => {});
+          }
+          const nextIds = await assignNextIds(nextNum + 1);
+          nextNum = nextIds.n;
+          candidateStudentId = nextIds.nextStudentId;
+          candidateEnrollNo = nextIds.nextEnrollNo;
+          candidateRollNo = nextIds.nextRollNo;
+        }
+      }
     }
 
     admission.enrollNo = candidateEnrollNo;
     admission.studentId = candidateStudentId;
     admission.rollNo = candidateRollNo;
-    admission.semester = semester || admission.semester || 'Sem 1';
-    admission.section = section || admission.section || 'A';
+    admission.semester = safeSemester;
+    admission.section = safeSection;
     admission.registrationStatus = 'Registered';
-
     await admission.save();
-
-    // Auto-create Student Record if not exists
-    let studentRecord = await Student.findOne({ studentId: admission.studentId, collegeId: req.college._id });
-    if (!studentRecord) {
-      // Collision-free unique username
-      let baseUsername = `${admission.name.toLowerCase().replace(/[^a-z0-9]/g, '.')}.${nextNum.toString().padStart(3, '0')}`;
-      let username = baseUsername;
-      let userCollides = await Student.findOne({ username });
-      while (userCollides) {
-        username = `${baseUsername}.${Math.floor(100 + Math.random() * 900)}`;
-        userCollides = await Student.findOne({ username });
-      }
-
-      studentRecord = await Student.create({
-        studentId: admission.studentId,
-        studentName: admission.name,
-        email: admission.email || `${admission.name.toLowerCase().replace(/[^a-z0-9]/g, '.')}@student.edu`,
-        phone: admission.mobile || '',
-        gender: admission.gender || 'Male',
-        dob: admission.dob ? new Date(admission.dob) : new Date(),
-        address: admission.currentAddress || 'N/A',
-        bloodGroup: admission.bloodGroup || '',
-        course: admission.course,
-        session: admission.session || admission.academicSession || '',
-        branch: admission.branch || admission.course || '',
-        year: admission.year || '1st Year',
-        semester: admission.semester || 'Sem 1',
-        section: admission.section || 'A',
-        rollNo: admission.rollNo,
-        enrollmentNo: admission.enrollNo,
-        enrollNo: admission.enrollNo,
-        enrollmentDate: new Date(),
-        collegeId: admission.collegeId,
-        username: username,
-        password: `Student@123`,
-        // Demographics
-        aadhaar: admission.aadhaar || '',
-        religion: admission.religion || '',
-        nationality: admission.nationality || 'Indian',
-        category: admission.category || '',
-        admissionType: admission.admissionType || '',
-        // Parent Info
-        motherName: admission.motherName || '',
-        motherMobile: admission.motherMobile || '',
-        motherOccupation: admission.motherOccupation || '',
-        fatherName: admission.parentName || '', // parentName represents father usually
-        fatherMobile: admission.fatherMobile || '',
-        fatherOccupation: admission.fatherOccupation || '',
-        guardianName: admission.guardianName || '',
-        guardianMobile: admission.guardianMobile || '',
-        annualIncome: admission.annualIncome || '',
-        parentEducation: admission.parentEducation || '',
-        // Full Address
-        city: admission.city || '',
-        district: admission.district || '',
-        state: admission.state || '',
-        pincode: admission.pincode || '',
-        permanentAddress: admission.permanentAddress || '',
-        permanentCity: admission.permanentCity || '',
-        permanentPincode: admission.permanentPincode || '',
-        // Academics
-        prevSchool: admission.prevSchool || '',
-        board: admission.board || '',
-        passingYear: admission.passingYear || '',
-        percentage: admission.percentage || '',
-        qualification: admission.qualification || '',
-        stream: admission.stream || '',
-        entranceName: admission.entranceName || '',
-        entranceScore: admission.entranceScore || '',
-        rank: admission.rank || '',
-        gapYear: admission.gapYear || '',
-        // Other
-        feePlan: admission.feePlan || '',
-        transportRequired: admission.transportRequired || 'No',
-        hostelRequired: admission.hostelRequired || 'No',
-        // Documents
-        documents: admission.documents || []
-      });
-    }
 
 
     res.json({
@@ -657,19 +694,32 @@ exports.getDashboardStats = async (req, res) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    // Admissions
-    const totalApplications = await Admission.countDocuments({ collegeId, stage: { $ne: 'Enquiry' } });
-    const pendingApplications = await Admission.countDocuments({ collegeId, status: 'Pending' });
-    const approvedAdmissions = await Admission.countDocuments({ collegeId, stage: 'Admitted' });
-    const rejectedAdmissions = await Admission.countDocuments({ collegeId, stage: 'Cancelled' });
-    const docVerPending = await Admission.countDocuments({ collegeId, stage: 'Document Verification' });
-    const latestPendingApps = await Admission.find({ collegeId, status: 'Pending' }).sort({ createdAt: -1 }).limit(5);
-    const feePending = await Admission.countDocuments({ collegeId, status: 'In Progress' }); // Approximation
-    
-    // Course-wise Admissions for pie chart
-    const admissionsByCourse = await Admission.aggregate([
-      { $match: { collegeId, stage: 'Admitted' } },
-      { $group: { _id: '$course', count: { $sum: 1 } } }
+    // Fetch all admission dashboard stats in parallel
+    const [
+      totalApplications,
+      pendingApplications,
+      approvedAdmissions,
+      rejectedAdmissions,
+      docVerPending,
+      latestPendingApps,
+      feePending,
+      admissionsByCourse
+    ] = await Promise.all([
+      Admission.countDocuments({ collegeId, stage: { $ne: 'Enquiry' } }),
+      Admission.countDocuments({ collegeId, status: 'Pending' }),
+      Admission.countDocuments({ collegeId, stage: 'Admitted' }),
+      Admission.countDocuments({ collegeId, stage: 'Cancelled' }),
+      Admission.countDocuments({ collegeId, stage: 'Document Verification' }),
+      Admission.find({ collegeId, status: 'Pending' })
+        .select('appNo name course mobile status createdAt')
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .lean(),
+      Admission.countDocuments({ collegeId, status: 'In Progress' }),
+      Admission.aggregate([
+        { $match: { collegeId, stage: 'Admitted' } },
+        { $group: { _id: '$course', count: { $sum: 1 } } }
+      ])
     ]);
 
     res.json({
@@ -690,6 +740,15 @@ exports.getDashboardStats = async (req, res) => {
   }
 };
 
+// Short-lived per-college cache for public student onboarding form dropdown options
+const publicFormOptionsCache = new Map();
+const PUBLIC_FORM_CACHE_TTL_MS = 60 * 1000;
+
+exports.invalidatePublicFormOptionsCache = (collegeId) => {
+  if (!collegeId) return;
+  publicFormOptionsCache.delete(String(collegeId));
+};
+
 // @desc    Get public form options (dynamic data)
 // @route   GET /api/admissions/public/:collegeId/form-options
 // @access  Public
@@ -699,25 +758,39 @@ exports.getPublicFormOptions = async (req, res) => {
     if (!collegeId || !mongoose.Types.ObjectId.isValid(collegeId)) {
       return res.status(400).json({ message: 'Invalid College ID' });
     }
+
+    const cached = publicFormOptionsCache.get(collegeId);
+    if (cached && (Date.now() - cached.at) < PUBLIC_FORM_CACHE_TTL_MS) {
+      res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      return res.json(cached.payload);
+    }
+
     const Course = require('../models/Course');
     const Department = require('../models/Department');
-    const college = await College.findById(collegeId);
+    const Session = require('../models/Session');
+    const [college, branches, departments, dbSessions] = await Promise.all([
+      College.findById(collegeId).select('collegeName collegeLogo logo isActive').lean(),
+      Course.find({ collegeId, status: 'Active' }).select('name department -_id').lean(),
+      Department.find({ collegeId }).select('name -_id').lean(),
+      Session.find({ collegeId, status: { $in: ['Active', 'Upcoming'] } }).sort({ name: -1, createdAt: -1 }).select('name -_id').lean()
+    ]);
     if (!college || college.isActive === false) {
       return res.status(404).json({ message: 'College not found or inactive' });
     }
 
-    const branches = await Course.find({ collegeId, status: 'Active' }).select('name department -_id');
-    const departments = await Department.find({ collegeId }).select('name -_id');
-    
-    const currentYear = new Date().getFullYear();
-    const sessions = [];
-    for (let i = currentYear - 2; i <= currentYear + 2; i++) {
-      sessions.push(`${i}-${(i + 1).toString().slice(-2)}`);
+    const dynamicSessions = Array.from(new Set(dbSessions.map(s => s.name?.trim()).filter(Boolean)));
+    let sessions = dynamicSessions;
+    if (sessions.length === 0) {
+      const currentYear = new Date().getFullYear();
+      sessions = [];
+      for (let i = currentYear - 2; i <= currentYear + 2; i++) {
+        sessions.push(`${i}-${(i + 1).toString().slice(-2)}`);
+      }
     }
 
-    res.json({
+    const payload = {
       collegeName: college.collegeName || '',
-      collegeLogo: college.logo || '',
+      collegeLogo: college.collegeLogo || college.logo || '',
       branches: Array.from(new Set(branches.map(b => b.name?.trim()).filter(Boolean))),
       branchCourseMap: branches.map(b => ({ name: b.name?.trim(), course: b.department?.trim() })).filter(b => b.name),
       sessions,
@@ -725,7 +798,11 @@ exports.getPublicFormOptions = async (req, res) => {
       courses: departments.length > 0 
         ? Array.from(new Set(departments.map(d => d.name?.trim()).filter(Boolean)))
         : ['B.Tech', 'M.Tech', 'Diploma', 'BCA', 'MCA', 'BBA', 'MBA', 'B.Sc', 'M.Sc']
-    });
+    };
+
+    publicFormOptionsCache.set(collegeId, { at: Date.now(), payload });
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching form options', error: error.message });
   }

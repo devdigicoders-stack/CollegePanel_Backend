@@ -18,12 +18,15 @@ exports.getNotifications = async (req, res) => {
       ];
     }
     const skip = (parseInt(page) - 1) * parseInt(limit);
-    const data = await Notification.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit))
-      .select('-__v');
-    const total = await Notification.countDocuments(filter);
+    const [data, total] = await Promise.all([
+      Notification.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(parseInt(limit))
+        .select('-__v')
+        .lean(),
+      Notification.countDocuments(filter)
+    ]);
     res.json({ data, total, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(total / parseInt(limit)) });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -90,9 +93,11 @@ exports.getNotificationStats = async (req, res) => {
     const filter = collegeFilter(req);
     if (type && type !== 'All Types') filter.type = type;
 
-    const total = await Notification.countDocuments(filter);
-    const published = await Notification.countDocuments({ ...filter, status: 'Published' });
-    const draft = await Notification.countDocuments({ ...filter, status: 'Draft' });
+    const [total, published, draft] = await Promise.all([
+      Notification.countDocuments(filter),
+      Notification.countDocuments({ ...filter, status: 'Published' }),
+      Notification.countDocuments({ ...filter, status: 'Draft' })
+    ]);
 
     res.json({
       data: { total, published, draft }

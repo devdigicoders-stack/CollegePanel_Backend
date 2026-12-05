@@ -95,5 +95,8 @@ const admissionSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 admissionSchema.index({ appNo: 1, collegeId: 1 }, { unique: true });
+admissionSchema.index({ collegeId: 1, createdAt: -1 });
+admissionSchema.index({ collegeId: 1, stage: 1, status: 1, createdAt: -1 });
+admissionSchema.index({ collegeId: 1, studentId: 1 });
 
 module.exports = mongoose.model('Admission', admissionSchema);

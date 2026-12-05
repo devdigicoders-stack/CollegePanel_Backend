@@ -72,15 +72,16 @@ exports.getTeachers = async (req, res) => {
     const sortObj = {};
     sortObj[sortBy] = order === 'desc' ? -1 : 1;
 
-    // Fetch data
-    const teachers = await Teacher.find(query)
-      .sort(sortObj)
-      .skip(skip)
-      .limit(parseInt(limit))
-      .select('-__v');
-
-    // Get total count for pagination
-    const total = await Teacher.countDocuments(query);
+    // Fetch data and total count in parallel
+    const [teachers, total] = await Promise.all([
+      Teacher.find(query)
+        .sort(sortObj)
+        .skip(skip)
+        .limit(parseInt(limit))
+        .select('-fcmTokens -__v')
+        .lean(),
+      Teacher.countDocuments(query)
+    ]);
 
     res.status(200).json({
       message: 'Teachers fetched successfully',
@@ -351,11 +352,10 @@ exports.getHods = async (req, res) => {
       ];
     }
 
-    const total = await Teacher.countDocuments(query);
-
     let findQuery = Teacher.find(query)
       .select('name email mobile department designation dateOfJoining status profileImage')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     if (page && limit) {
       const p = parseInt(page, 10) || 1;
@@ -363,7 +363,10 @@ exports.getHods = async (req, res) => {
       findQuery = findQuery.skip((p - 1) * l).limit(l);
     }
 
-    const hods = await findQuery;
+    const [total, hods] = await Promise.all([
+      Teacher.countDocuments(query),
+      findQuery
+    ]);
 
     res.status(200).json({
       message: 'HODs fetched successfully',
@@ -391,7 +394,7 @@ exports.getTeachersForDropdown = async (req, res) => {
     const teachers = await Teacher.find({ 
       collegeId, 
       status: 'Active' 
-    }).select('name department designation').sort({ name: 1 });
+    }).select('name department designation').sort({ name: 1 }).lean();
     
     res.status(200).json({
       message: 'Teachers list fetched successfully',
@@ -402,6 +405,10 @@ exports.getTeachersForDropdown = async (req, res) => {
     res.status(500).json({ message: 'Error fetching teachers list', error: error.message });
   }
 };
+
+// Short-lived per-college cache for public teacher form dropdown options
+const teacherFormOptionsCache = new Map();
+const TEACHER_FORM_CACHE_TTL_MS = 60 * 1000;
 
 // @desc    Get dynamic dropdown options for the public teacher registration form
 // @route   GET /api/teachers/public/:collegeId/form-options
@@ -418,25 +425,35 @@ exports.getPublicTeacherFormOptions = async (req, res) => {
       return res.status(400).json({ message: 'Invalid college ID' });
     }
 
-    const college = await College.findById(collegeId).select('collegeName collegeLogo isActive').lean();
-    if (!college || !college.isActive) {
-      return res.status(404).json({ message: 'College not found or inactive' });
+    const cached = teacherFormOptionsCache.get(collegeId);
+    if (cached && (Date.now() - cached.at) < TEACHER_FORM_CACHE_TTL_MS) {
+      res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      return res.json(cached.payload);
     }
 
-    const [departments, designations] = await Promise.all([
+    const [college, departments, designations] = await Promise.all([
+      College.findById(collegeId).select('collegeName collegeLogo isActive').lean(),
       Department.find({ collegeId }).select('name -_id').sort({ name: 1 }).lean(),
       Designation.find({ collegeId, status: 'Active' }).select('name -_id').sort({ level: 1, name: 1 }).lean()
     ]);
 
+    if (!college || !college.isActive) {
+      return res.status(404).json({ message: 'College not found or inactive' });
+    }
+
     const deptNames = Array.from(new Set(departments.map((d) => d.name?.trim()).filter(Boolean)));
     const desigNames = Array.from(new Set(designations.map((d) => d.name?.trim()).filter(Boolean)));
 
-    res.json({
+    const payload = {
       collegeName: college.collegeName || '',
       collegeLogo: college.collegeLogo || '',
       departments: deptNames,
       designations: desigNames
-    });
+    };
+
+    teacherFormOptionsCache.set(collegeId, { at: Date.now(), payload });
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ message: 'Error fetching teacher form options', error: error.message });
   }

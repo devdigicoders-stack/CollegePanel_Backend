@@ -11,4 +11,7 @@ const assignmentSubmissionSchema = new mongoose.Schema({
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true }
 }, { timestamps: true });
 
+assignmentSubmissionSchema.index({ collegeId: 1, assignmentId: 1, submissionDate: -1 });
+assignmentSubmissionSchema.index({ collegeId: 1, studentId: 1 });
+
 module.exports = mongoose.model('AssignmentSubmission', assignmentSubmissionSchema);

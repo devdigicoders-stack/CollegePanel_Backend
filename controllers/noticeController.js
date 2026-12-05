@@ -19,12 +19,15 @@ exports.getNotices = async (req, res) => {
     const pageNum = Math.max(1, parseInt(page) || 1);
     const limitNum = Math.max(1, parseInt(limit) || 10);
     const skip = (pageNum - 1) * limitNum;
-    const data = await Notice.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limitNum)
-      .select('-__v');
-    const total = await Notice.countDocuments(filter);
+    const [data, total] = await Promise.all([
+      Notice.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNum)
+        .select('-__v')
+        .lean(),
+      Notice.countDocuments(filter)
+    ]);
     res.json({ data, total, page: pageNum, limit: limitNum, pages: Math.max(1, Math.ceil(total / limitNum)) });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -193,9 +196,11 @@ exports.getNoticeStats = async (req, res) => {
     const filter = collegeFilter(req);
     if (targetAudience && targetAudience !== 'All Audiences') filter.targetAudience = targetAudience;
 
-    const total = await Notice.countDocuments(filter);
-    const published = await Notice.countDocuments({ ...filter, status: 'Published' });
-    const draft = await Notice.countDocuments({ ...filter, status: 'Draft' });
+    const [total, published, draft] = await Promise.all([
+      Notice.countDocuments(filter),
+      Notice.countDocuments({ ...filter, status: 'Published' }),
+      Notice.countDocuments({ ...filter, status: 'Draft' })
+    ]);
 
     res.json({
       data: { total, published, draft }

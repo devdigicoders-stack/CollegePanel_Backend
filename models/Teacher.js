@@ -107,5 +107,8 @@ teacherSchema.pre('save', async function() {
 
 teacherSchema.index({ empId: 1, collegeId: 1 }, { unique: true, sparse: true });
 teacherSchema.index({ username: 1, collegeId: 1 }, { unique: true, sparse: true });
+teacherSchema.index({ collegeId: 1, status: 1, createdAt: -1 });
+teacherSchema.index({ username: 1 });
+teacherSchema.index({ email: 1 });
 
 module.exports = mongoose.model('Teacher', teacherSchema);

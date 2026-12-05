@@ -17,5 +17,7 @@ const subjectSchema = new mongoose.Schema({
 
 // Ensure subject code is unique per college
 subjectSchema.index({ code: 1, collegeId: 1 }, { unique: true });
+subjectSchema.index({ collegeId: 1, courseName: 1, semester: 1 });
+subjectSchema.index({ collegeId: 1, status: 1, semester: 1 });
 
 module.exports = mongoose.model('Subject', subjectSchema);
