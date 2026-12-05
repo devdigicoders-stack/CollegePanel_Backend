@@ -155,6 +155,9 @@ exports.createAdmission = async (req, res) => {
       admission
     });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Application number already exists', error: error.message });
+    }
     res.status(500).json({ message: 'Server error creating admission', error: error.message });
   }
 };
@@ -165,7 +168,25 @@ exports.createAdmission = async (req, res) => {
 exports.createPublicAdmission = async (req, res) => {
   try {
     const { collegeId } = req.params;
-    const { name, course, mobile, email, parentName, dob, gender, currentAddress, city, state, documents, ...otherFields } = req.body;
+    const {
+      name,
+      course,
+      mobile,
+      email,
+      parentName,
+      dob,
+      gender,
+      currentAddress,
+      city,
+      state,
+      documents,
+      appNo: _ignoredAppNo,
+      collegeId: _ignoredCollegeId,
+      stage: _ignoredStage,
+      status: _ignoredStatus,
+      registrationStatus: _ignoredRegStatus,
+      ...otherFields
+    } = req.body;
 
     if (!collegeId || !mongoose.Types.ObjectId.isValid(collegeId)) {
       return res.status(400).json({ message: 'Valid College ID is required' });
@@ -180,23 +201,22 @@ exports.createPublicAdmission = async (req, res) => {
       return res.status(400).json({ message: 'Course, Branch, Year, and Session are strictly required.' });
     }
 
-    // Generate Application Number dynamically
+    // Compute highest existing numeric application suffix for this college & year
     const year = new Date().getFullYear();
-    const lastAdmission = await Admission.findOne({ collegeId, appNo: new RegExp(`^APP/${year}/`) }).sort({ createdAt: -1 });
-    
-    let nextNum = 1;
-    if (lastAdmission && lastAdmission.appNo) {
-      const parts = lastAdmission.appNo.split('/');
-      if (parts.length === 3) {
-        const lastVal = parseInt(parts[2], 10);
-        if (!isNaN(lastVal)) {
-          nextNum = lastVal + 1;
-        }
-      }
-    }
-    
-    const padded = nextNum.toString().padStart(4, '0');
-    const appNo = `APP/${year}/${padded}`;
+    const prefix = `APP/${year}/`;
+    const getNextAppNumber = async () => {
+      const existingApps = await Admission.find({
+        collegeId,
+        appNo: new RegExp(`^APP/${year}/\\d+$`)
+      }).select('appNo').lean();
+
+      const maxNum = existingApps.reduce((max, doc) => {
+        const num = parseInt(String(doc.appNo).slice(prefix.length), 10);
+        return !Number.isNaN(num) && num > max ? num : max;
+      }, 0);
+
+      return maxNum + 1;
+    };
 
     const defaultDocs = [
       { name: 'Photograph', status: 'Not Uploaded' },
@@ -228,27 +248,50 @@ exports.createPublicAdmission = async (req, res) => {
       });
     }
 
-    // Create admission
-    const admission = new Admission({
-      appNo,
-      name,
-      course,
-      mobile,
-      email,
-      parentName,
-      dob,
-      gender,
-      currentAddress,
-      city,
-      state,
-      stage: 'Application',
-      status: 'Pending',
-      documents: finalDocuments,
-      collegeId,
-      ...otherFields
-    });
+    // Save admission with automatic retry if a concurrent submission collides on appNo
+    let nextNum = await getNextAppNumber();
+    let appNo = '';
+    let admission = null;
+    const maxAttempts = 10;
 
-    await admission.save();
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      appNo = `${prefix}${String(nextNum).padStart(4, '0')}`;
+      admission = new Admission({
+        appNo,
+        name,
+        course,
+        mobile,
+        email,
+        parentName,
+        dob,
+        gender,
+        currentAddress,
+        city,
+        state,
+        stage: 'Application',
+        status: 'Pending',
+        documents: finalDocuments,
+        collegeId,
+        ...otherFields
+      });
+
+      try {
+        await admission.save();
+        break;
+      } catch (saveError) {
+        if (saveError.code !== 11000 || attempt === maxAttempts) {
+          throw saveError;
+        }
+
+        // Self-heal if a legacy global appNo_1 index still exists
+        if (String(saveError.message || '').includes('index: appNo_1 ')) {
+          await Admission.collection.dropIndex('appNo_1').catch(() => {});
+        }
+
+        const latestNext = await getNextAppNumber();
+        nextNum = Math.max(nextNum + 1, latestNext);
+      }
+    }
 
     // 🔔 REAL-TIME NOTIFICATION SYSTEM (Firebase Push + Socket.IO + DB)
     const notifTitle = '🎓 New Admission Application!';
