@@ -17,10 +17,10 @@ exports.createEnquiry = async (req, res) => {
       message
     } = req.body;
 
-    if (!fullName || !email || !phone || !collegeName) {
+    if (!fullName?.trim() || !phone?.trim() || !collegeName?.trim()) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide full name, email, phone number, and institute name.'
+        message: 'Please provide your name, mobile number, and college name.'
       });
     }
 
@@ -35,10 +35,10 @@ exports.createEnquiry = async (req, res) => {
 
     const newEnquiry = await Enquiry.create({
       enquiryNo,
-      fullName,
-      email,
-      phone,
-      collegeName,
+      fullName: fullName.trim(),
+      email: (email || '').trim().toLowerCase(),
+      phone: phone.trim(),
+      collegeName: collegeName.trim(),
       institutionType: institutionType || 'Engineering / Polytechnic College',
       studentStrength: studentStrength || '1,000 - 3,000 Students',
       selectedModules: Array.isArray(selectedModules) ? selectedModules : [],
@@ -90,6 +90,7 @@ exports.getAllEnquiries = async (req, res) => {
   try {
     const { status, search, limit = 50, page = 1 } = req.query;
     const query = {
+      requestType: { $ne: 'Demo Request' },
       $or: [
         { isWebsiteLead: true },
         { collegeName: { $exists: true, $ne: null } }
@@ -144,6 +145,7 @@ exports.getAllEnquiries = async (req, res) => {
 exports.getEnquiryStats = async (req, res) => {
   try {
     const baseFilter = {
+      requestType: { $ne: 'Demo Request' },
       $or: [
         { isWebsiteLead: true },
         { collegeName: { $exists: true, $ne: null } }

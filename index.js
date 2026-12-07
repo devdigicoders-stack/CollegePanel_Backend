@@ -89,9 +89,11 @@ const uploadRoutes = require('./routes/uploadRoutes');
 const studyMaterialRoutes = require('./routes/studyMaterialRoutes');
 const upgradeRequestRoutes = require('./routes/upgradeRequestRoutes');
 const enquiryRoutes = require('./routes/enquiryRoutes');
+const demoRequestRoutes = require('./routes/demoRequestRoutes');
 
 app.use('/api', indexRoutes);
 app.use('/api/enquiries', enquiryRoutes);
+app.use('/api/demo-requests', demoRequestRoutes);
 app.use('/api/upgrade-requests', upgradeRequestRoutes);
 app.use('/api/superadmin', superAdminRoutes);
 app.use('/api/superadmin/academics', superAdminAcademicsRoutes);

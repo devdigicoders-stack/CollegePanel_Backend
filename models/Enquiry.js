@@ -13,7 +13,7 @@ const enquirySchema = new mongoose.Schema({
   },
   email: {
     type: String,
-    required: [true, 'Email is required'],
+    default: '',
     trim: true,
     lowercase: true
   },
@@ -61,11 +61,27 @@ const enquirySchema = new mongoose.Schema({
   isWebsiteLead: {
     type: Boolean,
     default: true
+  },
+  requestType: {
+    type: String,
+    enum: ['Enquiry', 'Demo Request'],
+    default: 'Enquiry'
+  },
+  city: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  preferredDate: {
+    type: String,
+    default: '',
+    trim: true
   }
 }, {
   timestamps: true
 });
 
 enquirySchema.index({ status: 1, createdAt: -1 });
+enquirySchema.index({ requestType: 1, status: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Enquiry', enquirySchema, 'enquiries');
