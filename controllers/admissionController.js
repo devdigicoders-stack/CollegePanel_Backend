@@ -489,8 +489,16 @@ exports.registerStudent = async (req, res) => {
       return res.status(404).json({ message: 'Admission not found' });
     }
 
-    if (admission.stage !== 'Admitted') {
-      return res.status(400).json({ message: 'Only admitted students can be registered' });
+    if (admission.stage === 'Cancelled' || admission.status === 'Rejected') {
+      return res.status(400).json({ message: 'Cancelled or rejected applications cannot be registered' });
+    }
+
+    // Check if already registered and matching Student still exists
+    if (admission.registrationStatus === 'Registered' && admission.studentId) {
+      const existingLinkedStudent = await Student.findOne({ studentId: admission.studentId, collegeId: req.college._id });
+      if (existingLinkedStudent) {
+        return res.status(400).json({ message: 'Student is already registered' });
+      }
     }
 
     // Auto-generate IDs if not provided
@@ -555,10 +563,14 @@ exports.registerStudent = async (req, res) => {
     };
 
     let { n: nextNum, nextStudentId: candidateStudentId, nextEnrollNo: candidateEnrollNo, nextRollNo: candidateRollNo } =
-      await assignNextIds(maxNum + 1, { studentId, enrollNo, rollNo });
+      await assignNextIds(maxNum + 1, {
+        studentId: studentId || admission.studentId,
+        enrollNo: enrollNo || admission.enrollNo,
+        rollNo: rollNo || admission.rollNo
+      });
 
     const safeSemester = semester || admission.semester || 'Sem 1';
-    const safeSection = section || admission.section || 'A';
+    const safeSection = section || admission.section || '';
     const safeSlug = (admission.name || 'student').toLowerCase().replace(/[^a-z0-9]/g, '.') || 'student';
 
     // Ensure Student record is created BEFORE persisting Registered status on Admission
@@ -662,6 +674,8 @@ exports.registerStudent = async (req, res) => {
       }
     }
 
+    admission.stage = 'Admitted';
+    admission.status = 'Approved';
     admission.enrollNo = candidateEnrollNo;
     admission.studentId = candidateStudentId;
     admission.rollNo = candidateRollNo;
@@ -669,6 +683,12 @@ exports.registerStudent = async (req, res) => {
     admission.section = safeSection;
     admission.registrationStatus = 'Registered';
     await admission.save();
+
+    // Emit socket update so Approved & Pending views refresh in real time
+    try {
+      const io = req.app?.get('io');
+      if (io) io.to(`college_${req.college._id}`).emit('admissions_updated', { collegeId: req.college._id });
+    } catch (_) {}
 
 
     res.json({

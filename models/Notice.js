@@ -3,11 +3,28 @@ const mongoose = require('mongoose');
 const noticeSchema = new mongoose.Schema({
   noticeId: { type: String, required: true },
   title: { type: String, required: true },
-  targetAudience: { type: String, enum: ['All Students', 'All Staff', 'All Parents', 'Specific Department', 'Specific Course', 'Hostel Residents'], required: true },
+  targetAudience: {
+    type: String,
+    enum: [
+      'All',
+      'All Students',
+      'All Staff',
+      'All Parents',
+      'Specific Department',
+      'Specific Course',
+      'Specific Class',
+      'Targeted Students',
+      'Hostel Residents'
+    ],
+    required: true
+  },
   postedBy: { type: String, default: 'College Admin' },
   postedById: { type: mongoose.Schema.Types.ObjectId, refPath: 'postedByRole' },
   postedByRole: { type: String, default: 'College Admin' },
-  department: { type: String },
+  department: { type: String, default: '' },
+  targetCourse: { type: String, default: '' },
+  targetBranch: { type: String, default: '' },
+  targetSemester: { type: String, default: '' },
   dateOfPublishing: { type: Date, default: Date.now },
   details: { type: String, required: true },
   status: { type: String, enum: ['Published', 'Draft'], default: 'Published' },

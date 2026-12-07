@@ -35,21 +35,142 @@ exports.getNotifications = async (req, res) => {
 
 exports.createNotification = async (req, res) => {
   try {
-    const { notificationId, title, audience, type, publishedBy, dateOfPublishing, status } = req.body;
-    const existing = await Notification.findOne({ notificationId, collegeId: req.college._id });
-    if (existing) {
-      return res.status(400).json({ message: 'Notification ID already exists' });
+    const {
+      notificationId,
+      title,
+      message,
+      audience,
+      targetAudience,
+      type,
+      publishedBy,
+      dateOfPublishing,
+      status,
+      targetCourse,
+      targetBranch,
+      targetSemester,
+      targetDepartment,
+      department,
+      link
+    } = req.body;
+
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ message: 'Notification title is required' });
     }
+
+    let finalNotificationId = (notificationId && String(notificationId).trim()) || `NOTIF-${Date.now().toString().slice(-6)}`;
+    const existing = await Notification.findOne({ notificationId: finalNotificationId, collegeId: req.college._id });
+    if (existing) {
+      if (notificationId) {
+        return res.status(400).json({ message: 'Notification ID already exists' });
+      }
+      finalNotificationId = `NOTIF-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`;
+    }
+
+    const resolvedPublishedBy =
+      (publishedBy && String(publishedBy).trim()) ||
+      req.employee?.name ||
+      req.teacher?.name ||
+      req.college?.adminName ||
+      req.college?.collegeName ||
+      'College Admin';
+
+    const resolvedAudience = audience || targetAudience || 'All';
+    const resolvedDept = targetDepartment || department || '';
+    const finalStatus = status || 'Published';
+
     const payload = {
-      notificationId, title, audience, type: type || 'Announcement',
-      publishedBy, dateOfPublishing,
-      status: status || 'Draft',
+      notificationId: finalNotificationId,
+      title: String(title).trim(),
+      message: message ? String(message).trim() : String(title).trim(),
+      audience: resolvedAudience,
+      type: type || 'Announcement',
+      publishedBy: resolvedPublishedBy,
+      publishedById: req.employee?._id || req.teacher?._id || req.college?._id || null,
+      dateOfPublishing: dateOfPublishing ? new Date(dateOfPublishing) : new Date(),
+      status: finalStatus,
+      targetCourse: targetCourse || '',
+      targetBranch: targetBranch || '',
+      targetSemester: targetSemester || '',
+      targetDepartment: resolvedDept,
+      link: link || '',
       collegeId: req.college._id
     };
+
     const notification = await Notification.create(payload);
-    res.status(201).json(notification);
+
+    let delivery = null;
+    if (finalStatus === 'Published') {
+      const { notifyAudienceOfNotice } = require('../utils/studentNotificationHelper');
+      delivery = await notifyAudienceOfNotice({
+        collegeId: req.college._id,
+        title: payload.type === 'Urgent Alert' ? `🚨 Urgent: ${payload.title}` : `🔔 ${payload.title}`,
+        message: payload.message,
+        targetAudience: resolvedAudience,
+        department: resolvedDept,
+        targetCourse: payload.targetCourse,
+        targetBranch: payload.targetBranch,
+        targetSemester: payload.targetSemester,
+        noticeId: payload.notificationId,
+        notifType: payload.type,
+        link: payload.link,
+        postedBy: resolvedPublishedBy,
+        postedByRole: req.employee?.role || (req.teacher ? 'Teacher' : (req.userRole || 'College Admin')),
+        includeAdminAlert: false,
+        io: req.app.get('io'),
+        connectedUsers: req.app.get('connectedUsers')
+      });
+
+      if (delivery && !delivery.error) {
+        notification.recipientCount = delivery.count || 0;
+        notification.pushSentCount = delivery.pushSentCount || 0;
+        await notification.save();
+      }
+    }
+
+    res.status(201).json({ ...notification.toObject(), delivery });
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+exports.sendTargetedNotification = async (req, res) => {
+  req.body = { ...req.body, status: req.body?.status || 'Published' };
+  return exports.createNotification(req, res);
+};
+
+exports.previewTargetCount = async (req, res) => {
+  try {
+    const {
+      targetAudience,
+      audience,
+      targetCourse,
+      targetBranch,
+      targetSemester,
+      semester,
+      targetDepartment,
+      department
+    } = req.body || {};
+
+    const { resolveTargetedRecipients } = require('../utils/studentNotificationHelper');
+    const resolved = await resolveTargetedRecipients({
+      collegeId: req.college._id,
+      targetAudience: targetAudience || audience || 'All',
+      department: targetDepartment || department || '',
+      targetCourse: targetCourse || '',
+      targetBranch: targetBranch || '',
+      targetSemester: targetSemester || semester || '',
+      postedByRole: 'College Admin',
+      includeAdminAlert: false
+    });
+
+    res.json({
+      studentCount: resolved.studentCount,
+      staffCount: resolved.staffCount,
+      totalRecipients: resolved.targetRecipients.length,
+      deviceTokensCount: resolved.allTokens.length
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to preview target count', error: error.message });
   }
 };
 
@@ -65,12 +186,47 @@ exports.getNotificationById = async (req, res) => {
 
 exports.updateNotification = async (req, res) => {
   try {
+    const existing = await Notification.findOne({ _id: req.params.id, ...collegeFilter(req) });
+    if (!existing) return res.status(404).json({ message: 'Notification not found' });
+
+    const wasAlreadyPublished = existing.status === 'Published';
     const notification = await Notification.findOneAndUpdate(
       { _id: req.params.id, ...collegeFilter(req) },
       req.body,
       { returnDocument: 'after', runValidators: true }
     ).select('-__v');
-    if (!notification) return res.status(404).json({ message: 'Notification not found' });
+
+    if (notification.status === 'Published' && (!wasAlreadyPublished || req.body?.resend === true)) {
+      try {
+        const { notifyAudienceOfNotice } = require('../utils/studentNotificationHelper');
+        const delivery = await notifyAudienceOfNotice({
+          collegeId: req.college._id,
+          title: notification.type === 'Urgent Alert' ? `🚨 Urgent: ${notification.title}` : `🔔 ${notification.title}`,
+          message: notification.message || notification.title,
+          targetAudience: notification.audience || 'All',
+          department: notification.targetDepartment || '',
+          targetCourse: notification.targetCourse || '',
+          targetBranch: notification.targetBranch || '',
+          targetSemester: notification.targetSemester || '',
+          noticeId: notification.notificationId,
+          notifType: notification.type || 'Announcement',
+          link: notification.link || '',
+          postedBy: notification.publishedBy || 'College Admin',
+          postedByRole: req.userRole || 'College Admin',
+          includeAdminAlert: false,
+          io: req.app.get('io'),
+          connectedUsers: req.app.get('connectedUsers')
+        });
+        if (delivery && !delivery.error) {
+          notification.recipientCount = delivery.count || 0;
+          notification.pushSentCount = delivery.pushSentCount || 0;
+          await notification.save();
+        }
+      } catch (notifErr) {
+        console.error('Error notifying audience on notification update:', notifErr.message);
+      }
+    }
+
     res.json({ message: 'Notification updated successfully', notification });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -112,7 +268,7 @@ exports.getNotificationStats = async (req, res) => {
 // @access  Private (collegeProtect)
 exports.registerFCMToken = async (req, res) => {
   try {
-    const { token } = req.body;
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     if (!token) {
       return res.status(400).json({ message: 'FCM Token is required' });
     }
@@ -125,8 +281,9 @@ exports.registerFCMToken = async (req, res) => {
     const { subscribeToTopic } = require('../config/firebase');
 
     const collegeId = req.college?._id;
+    const cleanTopicSeg = (val) => String(val || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
 
-    if (req.college && (req.userRole === 'college_admin' || !req.employee)) {
+    if (req.college && (req.userRole === 'college_admin' || (!req.employee && !req.teacher && !req.student))) {
       await College.findByIdAndUpdate(collegeId, {
         $addToSet: { fcmTokens: token }
       });
@@ -155,29 +312,44 @@ exports.registerFCMToken = async (req, res) => {
       }
     }
 
-    // Automatically subscribe this device token to relevant topics
+    // Automatically subscribe this device token to relevant topics (including course/branch/semester/dept)
     if (collegeId) {
       try {
-        await subscribeToTopic(token, `college_${collegeId}`);
-        
+        const topicJobs = [subscribeToTopic(token, `college_${collegeId}`)];
+
         if (req.student) {
-          // Student topics
-          await subscribeToTopic(token, `college_${collegeId}_students`);
-          await subscribeToTopic(token, `college_${collegeId}_student_${req.student._id}`);
-          if (req.student.branch) {
-            const cleanBranch = req.student.branch.toLowerCase().replace(/[^a-z0-9]/g, '_');
-            await subscribeToTopic(token, `college_${collegeId}_branch_${cleanBranch}`);
+          topicJobs.push(subscribeToTopic(token, `college_${collegeId}_students`));
+          topicJobs.push(subscribeToTopic(token, `college_${collegeId}_student_${req.student._id}`));
+          if (req.student.course) {
+            topicJobs.push(subscribeToTopic(token, `college_${collegeId}_course_${cleanTopicSeg(req.student.course)}`));
           }
-          console.log(`✅ Subscribed student device token to college_${collegeId}_students & student_${req.student._id}`);
+          if (req.student.branch) {
+            topicJobs.push(subscribeToTopic(token, `college_${collegeId}_branch_${cleanTopicSeg(req.student.branch)}`));
+          }
+          if (req.student.semester) {
+            const semNum = parseInt(String(req.student.semester).replace(/[^0-9]/g, ''), 10);
+            if (semNum) topicJobs.push(subscribeToTopic(token, `college_${collegeId}_sem_${semNum}`));
+          }
         } else if (req.teacher) {
-          // Teacher topics
-          await subscribeToTopic(token, `college_${collegeId}_teachers`);
-          console.log(`✅ Subscribed teacher device token to college_${collegeId}_teachers`);
+          topicJobs.push(subscribeToTopic(token, `college_${collegeId}_teachers`));
+          if (req.teacher.department) {
+            String(req.teacher.department).split(',').map(d => cleanTopicSeg(d)).filter(Boolean).forEach(deptSeg => {
+              topicJobs.push(subscribeToTopic(token, `college_${collegeId}_dept_${deptSeg}`));
+            });
+          }
+        } else if (req.employee) {
+          topicJobs.push(subscribeToTopic(token, `college_${collegeId}_staff`));
+          if (req.employee.department) {
+            String(req.employee.department).split(',').map(d => cleanTopicSeg(d)).filter(Boolean).forEach(deptSeg => {
+              topicJobs.push(subscribeToTopic(token, `college_${collegeId}_dept_${deptSeg}`));
+            });
+          }
         } else {
-          // Admin / Staff admissions topic
-          await subscribeToTopic(token, `college_${collegeId}_admissions`);
-          console.log(`✅ Subscribed admin device token to college_${collegeId}_admissions`);
+          topicJobs.push(subscribeToTopic(token, `college_${collegeId}_admissions`));
+          topicJobs.push(subscribeToTopic(token, `college_${collegeId}_staff`));
         }
+
+        await Promise.allSettled(topicJobs);
       } catch (topicErr) {
         console.warn('⚠️ Could not subscribe token to topic:', topicErr.message);
       }
@@ -284,24 +456,65 @@ exports.markLiveNotificationsRead = async (req, res) => {
   }
 };
 
-// @desc    Send test push notification to college
+// @desc    Send test push notification to current caller's devices (or college topic fallback)
 // @route   POST /api/notifications/test-push
 // @access  Private (collegeProtect)
 exports.testPushNotification = async (req, res) => {
   try {
-    const { sendTopicPush } = require('../config/firebase');
+    const { sendMulticastPush, sendTopicPush } = require('../config/firebase');
+    const College = require('../models/College');
+    const Employee = require('../models/Employee');
+    const Student = require('../models/Student');
+    const Teacher = require('../models/Teacher');
     const collegeId = req.college?._id;
 
-    const result = await sendTopicPush(`college_${collegeId}_admissions`, {
-      title: '🔔 Test Notification from College ERP',
-      body: 'Push notifications are working smoothly!',
-      data: {
-        link: '/admissions/applications',
-        type: 'TEST'
-      }
-    });
+    const tokenSet = new Set();
+    if (typeof req.body?.token === 'string' && req.body.token.trim()) {
+      tokenSet.add(req.body.token.trim());
+    }
 
-    res.status(200).json({ success: true, message: 'Test push sent successfully', result });
+    if (req.student) {
+      const sDoc = await Student.findById(req.student._id).select('fcmTokens').lean();
+      (sDoc?.fcmTokens || []).forEach(t => t && tokenSet.add(t));
+    } else if (req.teacher) {
+      const tDoc = await Teacher.findById(req.teacher._id).select('fcmTokens').lean();
+      (tDoc?.fcmTokens || []).forEach(t => t && tokenSet.add(t));
+    } else if (req.employee) {
+      const eDoc = await Employee.findById(req.employee._id).select('fcmTokens').lean();
+      (eDoc?.fcmTokens || []).forEach(t => t && tokenSet.add(t));
+    } else if (req.college) {
+      const cDoc = await College.findById(req.college._id).select('fcmTokens').lean();
+      (cDoc?.fcmTokens || []).forEach(t => t && tokenSet.add(t));
+    }
+
+    const targetTokens = Array.from(tokenSet);
+    const link = req.student ? '/student/notices' : (req.teacher ? '/teacher-portal/notices' : '/notifications');
+    const pushPayload = {
+      title: '🔔 Test Notification from College ERP',
+      body: 'FCM Web Push is active and works even when this tab is closed!',
+      tag: `test_push_${Date.now()}`,
+      data: {
+        link,
+        type: 'TEST',
+        collegeId: String(collegeId || '')
+      }
+    };
+
+    let result;
+    if (targetTokens.length > 0) {
+      result = await sendMulticastPush(targetTokens, pushPayload);
+    } else {
+      result = await sendTopicPush(`college_${collegeId}`, pushPayload);
+    }
+
+    res.status(200).json({
+      success: true,
+      message: targetTokens.length > 0
+        ? `Test push dispatched to ${targetTokens.length} registered device(s)`
+        : 'Test push sent to college broadcast topic',
+      targetTokensCount: targetTokens.length,
+      result
+    });
   } catch (error) {
     res.status(500).json({ message: 'Error sending test push', error: error.message });
   }

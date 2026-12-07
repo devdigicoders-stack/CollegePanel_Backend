@@ -31,6 +31,37 @@ try {
   console.error('❌ Error initializing Firebase Admin SDK:', error.message);
 }
 
+const INVALID_TOKEN_CODES = new Set([
+  'messaging/registration-token-not-registered',
+  'messaging/invalid-registration-token'
+]);
+
+const buildStringData = (data = {}) =>
+  Object.fromEntries(
+    Object.entries(data || {})
+      .filter(([, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => [k, String(v)])
+  );
+
+const buildWebPushConfig = ({ title, body, imageUrl, data = {} }) => ({
+  headers: {
+    Urgency: 'high',
+    TTL: '86400'
+  },
+  notification: {
+    title: String(title || 'DigiCampusPro Notification'),
+    body: String(body || ''),
+    icon: '/DigiCampus%20Logo.png',
+    badge: '/DigiCampus%20Logo.png',
+    ...(imageUrl ? { image: String(imageUrl) } : {}),
+    tag: String(data?.tag || data?.noticeId || data?.notificationId || data?.assignmentId || data?.materialId || 'digicampus-alert'),
+    renotify: true
+  },
+  fcmOptions: {
+    link: String(data?.link || '/')
+  }
+});
+
 /**
  * Send notification to a single device token
  * @param {string} token - FCM Device registration token
@@ -40,22 +71,47 @@ const sendPushToDevice = async (token, { title, body, imageUrl, data = {} }) => 
   if (!messaging) {
     throw new Error('Firebase Messaging is not initialized');
   }
+  const stringData = buildStringData({ ...data, title, body });
   const message = {
     token,
     notification: {
-      title,
-      body,
-      ...(imageUrl ? { imageUrl } : {})
+      title: String(title || 'DigiCampusPro Notification'),
+      body: String(body || ''),
+      ...(imageUrl ? { imageUrl: String(imageUrl) } : {})
     },
-    data: Object.fromEntries(
-      Object.entries(data).map(([k, v]) => [k, String(v)])
-    )
+    data: stringData,
+    webpush: buildWebPushConfig({ title, body, imageUrl, data: stringData })
   };
   return await messaging.send(message);
 };
 
 /**
- * Send notification to multiple device tokens
+ * Remove dead/unregistered FCM tokens from all user collections
+ * @param {string[]} invalidTokens
+ */
+const pruneInvalidFcmTokens = async (invalidTokens = []) => {
+  if (!Array.isArray(invalidTokens) || invalidTokens.length === 0) return;
+  try {
+    const College = require('../models/College');
+    const Student = require('../models/Student');
+    const Teacher = require('../models/Teacher');
+    const Employee = require('../models/Employee');
+    const Admission = require('../models/Admission');
+    const pullUpdate = { $pull: { fcmTokens: { $in: invalidTokens } } };
+    await Promise.all([
+      College.updateMany({ fcmTokens: { $in: invalidTokens } }, pullUpdate),
+      Student.updateMany({ fcmTokens: { $in: invalidTokens } }, pullUpdate),
+      Teacher.updateMany({ fcmTokens: { $in: invalidTokens } }, pullUpdate),
+      Employee.updateMany({ fcmTokens: { $in: invalidTokens } }, pullUpdate),
+      Admission.updateMany({ fcmTokens: { $in: invalidTokens } }, pullUpdate)
+    ]);
+  } catch (err) {
+    console.warn('Could not prune invalid FCM tokens:', err.message);
+  }
+};
+
+/**
+ * Send notification to multiple device tokens (automatically chunks >500 and prunes invalid tokens)
  * @param {string[]} tokens - Array of FCM registration tokens
  * @param {Object} payload - { title, body, imageUrl, data }
  */
@@ -63,21 +119,46 @@ const sendMulticastPush = async (tokens, { title, body, imageUrl, data = {} }) =
   if (!messaging) {
     throw new Error('Firebase Messaging is not initialized');
   }
-  if (!tokens || tokens.length === 0) {
-    return { successCount: 0, failureCount: 0 };
+  const uniqueTokens = Array.from(new Set((tokens || []).filter(Boolean)));
+  if (uniqueTokens.length === 0) {
+    return { successCount: 0, failureCount: 0, invalidTokens: [] };
   }
-  const message = {
-    tokens,
-    notification: {
-      title,
-      body,
-      ...(imageUrl ? { imageUrl } : {})
-    },
-    data: Object.fromEntries(
-      Object.entries(data).map(([k, v]) => [k, String(v)])
-    )
-  };
-  return await messaging.sendEachForMulticast(message);
+
+  const stringData = buildStringData({ ...data, title, body });
+  const webpush = buildWebPushConfig({ title, body, imageUrl, data: stringData });
+
+  let totalSuccess = 0;
+  let totalFailure = 0;
+  const invalidTokens = [];
+
+  for (let i = 0; i < uniqueTokens.length; i += 500) {
+    const chunk = uniqueTokens.slice(i, i + 500);
+    const res = await messaging.sendEachForMulticast({
+      tokens: chunk,
+      notification: {
+        title: String(title || 'DigiCampusPro Notification'),
+        body: String(body || ''),
+        ...(imageUrl ? { imageUrl: String(imageUrl) } : {})
+      },
+      data: stringData,
+      webpush
+    });
+    totalSuccess += res.successCount || 0;
+    totalFailure += res.failureCount || 0;
+    if (Array.isArray(res.responses)) {
+      res.responses.forEach((resp, idx) => {
+        if (!resp.success && INVALID_TOKEN_CODES.has(resp.error?.code)) {
+          invalidTokens.push(chunk[idx]);
+        }
+      });
+    }
+  }
+
+  if (invalidTokens.length > 0) {
+    pruneInvalidFcmTokens(invalidTokens).catch(() => {});
+  }
+
+  return { successCount: totalSuccess, failureCount: totalFailure, invalidTokens };
 };
 
 /**
@@ -89,16 +170,16 @@ const sendTopicPush = async (topic, { title, body, imageUrl, data = {} }) => {
   if (!messaging) {
     throw new Error('Firebase Messaging is not initialized');
   }
+  const stringData = buildStringData({ ...data, title, body });
   const message = {
     topic,
     notification: {
-      title,
-      body,
-      ...(imageUrl ? { imageUrl } : {})
+      title: String(title || 'DigiCampusPro Notification'),
+      body: String(body || ''),
+      ...(imageUrl ? { imageUrl: String(imageUrl) } : {})
     },
-    data: Object.fromEntries(
-      Object.entries(data).map(([k, v]) => [k, String(v)])
-    )
+    data: stringData,
+    webpush: buildWebPushConfig({ title, body, imageUrl, data: stringData })
   };
   return await messaging.send(message);
 };

@@ -6,6 +6,8 @@ const { collegeProtect } = require('../middlewares/authMiddleware');
 router.get('/stats', collegeProtect, notificationController.getNotificationStats);
 router.get('/', collegeProtect, notificationController.getNotifications);
 router.post('/', collegeProtect, notificationController.createNotification);
+router.post('/send', collegeProtect, notificationController.sendTargetedNotification);
+router.post('/preview-count', collegeProtect, notificationController.previewTargetCount);
 
 // FCM Device Token & Real-time Live Notifications
 router.post('/fcm-token', collegeProtect, notificationController.registerFCMToken);

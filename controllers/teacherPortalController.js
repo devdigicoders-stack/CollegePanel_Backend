@@ -727,9 +727,24 @@ exports.getClassNotices = async (req, res) => {
 // Create notice for this class
 exports.createClassNotice = async (req, res) => {
   try {
-    const { title, details, targetAudience, department, link, dateOfPublishing } = req.body;
-    const allocation = await SubjectAllocation.findById(req.params.classId);
-    const resolvedDepartment = department || allocation?.department || req.teacher?.department || '';
+    const {
+      title,
+      details,
+      targetAudience,
+      department,
+      targetCourse,
+      targetBranch,
+      targetSemester,
+      link,
+      dateOfPublishing
+    } = req.body;
+    const allocation = req.params.classId ? await SubjectAllocation.findById(req.params.classId) : null;
+    const resolvedTargetAudience = targetAudience || 'Specific Course';
+    const isThisClassTarget = ['Specific Course', 'Specific Class', 'Specific Branch', 'Specific Semester', 'Targeted Students'].includes(resolvedTargetAudience);
+    const resolvedCourse = (targetCourse !== undefined ? targetCourse : (isThisClassTarget ? (allocation?.department || '') : '')).trim();
+    const resolvedBranch = (targetBranch !== undefined ? targetBranch : (isThisClassTarget ? (allocation?.courseName || '') : '')).trim();
+    const resolvedSemester = (targetSemester !== undefined ? targetSemester : (isThisClassTarget ? (allocation?.semester || '') : '')).trim();
+    const resolvedDepartment = (department || resolvedBranch || resolvedCourse || req.teacher?.department || '').trim();
     
     let pdfs = [];
     let images = [];
@@ -746,8 +761,11 @@ exports.createClassNotice = async (req, res) => {
       noticeId: 'NOT' + Date.now(),
       title,
       details,
-      targetAudience: targetAudience || 'Specific Course',
+      targetAudience: resolvedTargetAudience,
       department: resolvedDepartment,
+      targetCourse: resolvedCourse,
+      targetBranch: resolvedBranch,
+      targetSemester: resolvedSemester,
       link,
       pdfs,
       images,
@@ -773,8 +791,11 @@ exports.createClassNotice = async (req, res) => {
         message: details ? (details.length > 120 ? `${details.slice(0, 117)}...` : details) : title,
         targetAudience: newNotice.targetAudience,
         department: resolvedDepartment,
-        courseName: allocation?.courseName,
-        semester: allocation?.semester,
+        courseName: resolvedBranch || allocation?.courseName,
+        targetCourse: resolvedCourse,
+        targetBranch: resolvedBranch,
+        targetSemester: resolvedSemester,
+        semester: resolvedSemester,
         noticeId: newNotice.noticeId,
         postedBy: teacherName,
         postedByRole: 'Teacher',

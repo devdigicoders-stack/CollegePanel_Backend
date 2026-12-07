@@ -79,14 +79,41 @@ exports.updateStudent = async (req, res) => {
   try {
     const { studentName, studentId, email, phone, gender, dob, address, branch, year, session, course, enrollmentDate, status } = req.body;
 
+    const existing = await Student.findOne({ _id: req.params.id, ...collegeFilter(req) }).lean();
+    if (!existing) {
+      return res.status(404).json({ message: 'Student not found' });
+    }
+
     const student = await Student.findOneAndUpdate(
       { _id: req.params.id, ...collegeFilter(req) },
       { studentName, studentId, email, phone, gender, dob, address, branch, year, session, course, enrollmentDate, status },
       { returnDocument: 'after', runValidators: true }
     ).select('-__v');
 
-    if (!student) {
-      return res.status(404).json({ message: 'Student not found' });
+    // Keep any linked Approved Admission record in sync so Approved Students & Students list never diverge
+    try {
+      const Admission = require('../models/Admission');
+      const idOrFilters = [{ studentId: existing.studentId }];
+      if (existing.enrollmentNo || existing.enrollNo) {
+        idOrFilters.push({ enrollNo: existing.enrollmentNo || existing.enrollNo });
+      }
+      await Admission.updateMany(
+        { collegeId: req.college._id, $or: idOrFilters },
+        {
+          $set: {
+            ...(studentName !== undefined ? { name: studentName } : {}),
+            ...(studentId !== undefined ? { studentId } : {}),
+            ...(phone !== undefined ? { mobile: phone } : {}),
+            ...(email !== undefined ? { email } : {}),
+            ...(branch !== undefined ? { branch } : {}),
+            ...(year !== undefined ? { year } : {}),
+            ...(session !== undefined ? { session, academicSession: session } : {}),
+            ...(course !== undefined ? { course } : {})
+          }
+        }
+      );
+    } catch (syncErr) {
+      console.warn('Could not sync Admission on student update:', syncErr.message);
     }
 
     res.json({ message: 'Student updated successfully', student });
@@ -104,6 +131,22 @@ exports.deleteStudent = async (req, res) => {
     if (!student) {
       return res.status(404).json({ message: 'Student not found' });
     }
+
+    // Remove linked approved admission record so /admissions/approved and /students counts stay 1:1
+    try {
+      const Admission = require('../models/Admission');
+      const matchClauses = [];
+      if (student.studentId) matchClauses.push({ studentId: student.studentId });
+      if (student.enrollmentNo || student.enrollNo) {
+        matchClauses.push({ enrollNo: student.enrollmentNo || student.enrollNo });
+      }
+      if (matchClauses.length > 0) {
+        await Admission.deleteMany({ collegeId: req.college._id, $or: matchClauses });
+      }
+    } catch (syncErr) {
+      console.warn('Could not sync Admission on student delete:', syncErr.message);
+    }
+
     res.json({ message: 'Student deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting student', error: error.message });

@@ -36,7 +36,21 @@ exports.getNotices = async (req, res) => {
 
 exports.createNotice = async (req, res) => {
   try {
-    const { noticeId, title, targetAudience, postedBy, postedByRole, department, dateOfPublishing, details, status, link } = req.body;
+    const {
+      noticeId,
+      title,
+      targetAudience,
+      postedBy,
+      postedByRole,
+      department,
+      targetCourse,
+      targetBranch,
+      targetSemester,
+      dateOfPublishing,
+      details,
+      status,
+      link
+    } = req.body;
 
     const resolvedPostedBy = (postedBy && postedBy.trim()) ||
       (req.employee?.name || req.teacher?.name || req.college?.adminName || req.college?.collegeName || req.superAdmin?.name || 'College Admin');
@@ -65,6 +79,7 @@ exports.createNotice = async (req, res) => {
       }
     }
     
+    const resolvedDept = (department || targetBranch || targetCourse || '').trim();
     const payload = {
       noticeId: finalNoticeId,
       title,
@@ -72,7 +87,10 @@ exports.createNotice = async (req, res) => {
       postedBy: resolvedPostedBy,
       postedById: resolvedPostedById,
       postedByRole: resolvedPostedByRole,
-      department,
+      department: resolvedDept,
+      targetCourse: (targetCourse || '').trim(),
+      targetBranch: (targetBranch || '').trim(),
+      targetSemester: (targetSemester || '').trim(),
       dateOfPublishing: resolvedDateOfPublishing,
       details,
       link,
@@ -96,6 +114,9 @@ exports.createNotice = async (req, res) => {
           message: details ? (details.length > 120 ? `${details.slice(0, 117)}...` : details) : title,
           targetAudience: payload.targetAudience,
           department: payload.department,
+          targetCourse: payload.targetCourse,
+          targetBranch: payload.targetBranch,
+          targetSemester: payload.targetSemester,
           noticeId: notice.noticeId,
           postedBy: resolvedPostedBy,
           postedByRole: resolvedPostedByRole,
@@ -163,6 +184,9 @@ exports.updateNotice = async (req, res) => {
           message: notice.details ? (notice.details.length > 120 ? `${notice.details.slice(0, 117)}...` : notice.details) : notice.title,
           targetAudience: notice.targetAudience,
           department: notice.department,
+          targetCourse: notice.targetCourse,
+          targetBranch: notice.targetBranch,
+          targetSemester: notice.targetSemester,
           noticeId: notice.noticeId,
           postedBy: notice.postedBy,
           postedByRole: notice.postedByRole || 'College Admin',
