@@ -1,4 +1,5 @@
 const College = require('../models/College');
+const { applyModuleToggle, syncUpgradeRequestStatuses } = require('../utils/premiumModules');
 
 // Helper to determine module key from name if not provided
 const resolveModuleKey = (moduleName, key) => {
@@ -270,17 +271,14 @@ exports.lockUpgradeRequest = async (req, res) => {
     }
 
     // Revoke modules for this college
-    if (keysToLock.includes('all')) {
-      college.isPremiumUnlocked = false;
-      college.unlockedModules = [];
-    } else {
-      college.unlockedModules = (college.unlockedModules || []).filter(m => !keysToLock.includes(m) && m !== 'all');
-      if (college.isPremiumUnlocked) college.isPremiumUnlocked = false;
-    }
+    keysToLock.forEach((k) => {
+      applyModuleToggle(college, k, false);
+    });
 
     requestItem.status = 'Locked';
     requestItem.lockedAt = new Date();
     requestItem.actionBy = req.superAdmin?.name || 'SuperAdmin';
+    syncUpgradeRequestStatuses(college);
 
     await college.save();
 
@@ -312,20 +310,8 @@ exports.toggleCollegeModule = async (req, res) => {
       return res.status(404).json({ message: 'College not found' });
     }
 
-    if (moduleKey === 'all') {
-      college.isPremiumUnlocked = !!enable;
-      if (enable && !college.unlockedModules.includes('all')) {
-        college.unlockedModules.push('all');
-      } else if (!enable) {
-        college.unlockedModules = college.unlockedModules.filter(m => m !== 'all');
-      }
-    } else {
-      if (enable && !college.unlockedModules.includes(moduleKey)) {
-        college.unlockedModules.push(moduleKey);
-      } else if (!enable) {
-        college.unlockedModules = college.unlockedModules.filter(m => m !== moduleKey);
-      }
-    }
+    applyModuleToggle(college, moduleKey, Boolean(enable));
+    syncUpgradeRequestStatuses(college);
 
     await college.save();
 

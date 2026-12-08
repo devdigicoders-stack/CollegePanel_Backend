@@ -14,6 +14,7 @@ const Subject = require('../models/Subject');
 const Designation = require('../models/Designation');
 const Session = require('../models/Session');
 const { invalidatePublicFormOptionsCache } = require('./admissionController');
+const { normalizePremiumConfig, syncUpgradeRequestStatuses } = require('../utils/premiumModules');
 
 const MASTER_FILTER = {
   $or: [{ collegeId: { $exists: false } }, { collegeId: null }]
@@ -206,7 +207,9 @@ exports.createCollege = async (req, res) => {
       password,
       lat,
       lng,
-      radius
+      radius,
+      unlockedModules,
+      isPremiumUnlocked
     } = req.body;
 
     // Check if college code already exists
@@ -227,11 +230,10 @@ exports.createCollege = async (req, res) => {
       return res.status(400).json({ message: 'Username already exists' });
     }
 
-    // Handle logo file upload
-    let collegeLogo = '';
-    if (req.file) {
-      collegeLogo = `/uploads/${req.file.filename}`;
-    }
+    const premiumConfig =
+      unlockedModules !== undefined || isPremiumUnlocked !== undefined
+        ? normalizePremiumConfig({ unlockedModules, isPremiumUnlocked })
+        : { isPremiumUnlocked: false, unlockedModules: [] };
 
     // Create the college
     const college = await College.create({
@@ -260,6 +262,8 @@ exports.createCollege = async (req, res) => {
       password,
       rawPassword: password,
       isActive: true,
+      isPremiumUnlocked: premiumConfig.isPremiumUnlocked,
+      unlockedModules: premiumConfig.unlockedModules,
       location: {
         lat: lat ? Number(lat) : null,
         lng: lng ? Number(lng) : null,
@@ -414,7 +418,9 @@ exports.updateCollege = async (req, res) => {
       password,
       lat,
       lng,
-      radius
+      radius,
+      unlockedModules,
+      isPremiumUnlocked
     } = req.body;
 
     const college = await College.findById(req.params.id);
@@ -482,6 +488,13 @@ exports.updateCollege = async (req, res) => {
         lng: lng !== undefined ? Number(lng) : college.location?.lng,
         radius: radius !== undefined ? Number(radius) : (college.location?.radius || 50)
       };
+    }
+
+    if (unlockedModules !== undefined || isPremiumUnlocked !== undefined) {
+      const premiumConfig = normalizePremiumConfig({ unlockedModules, isPremiumUnlocked });
+      college.isPremiumUnlocked = premiumConfig.isPremiumUnlocked;
+      college.unlockedModules = premiumConfig.unlockedModules;
+      syncUpgradeRequestStatuses(college);
     }
 
     // Handle logo file upload
